@@ -5,13 +5,22 @@ path that hash to this Ethereum-anchored root."* This document gives the constru
 simulation argument, the parameters, and the limits. Code: `prover-verifier/src/zk/`. Measured cost:
 [`results.md`](results.md).
 
-**Source note.** The construction below was derived and proved directly against this codebase. The
-paper suggested as the starting point (Haböck and Al Kindi, ePrint 2024/1037) could not be read in
-full: its host refused automated retrieval, and only its abstract-level description was available.
-That description confirms randomization of witness polynomials outside the trace domain, a code
-`RS[D, |H| + h]`, and a decomposed quotient. Nothing below is attributed to it beyond that. The team
-should compare this construction with the paper, especially the amount of randomness required and
-the treatment of the quotient at `g·x`.
+**Source note.** The construction follows Haböck and Al Kindi, *A note on adding zero-knowledge to
+STARK* (ePrint 2024/1037), which was compared with this code in full:
+
+| Element | In 2024/1037 | Here |
+|---|---|---|
+| Trace randomization outside the trace domain, `ŵ = w + v_H·r` | Protocol 1 | Same (`T̃ = T + Z_H·r`) |
+| Batching mask `R` with `|H| + h − 1` coefficients, committed before the batching weights | Protocol 2; Lemma 2 shows the masked batched polynomial is independent of the witness | Same (`L = n + h − 1`). `f = R + B` is sent in full instead of running FRI, which Lemma 2 and Remark 3 permit |
+| Canonical quotient split with telescoping masks (the PLONK technique) | Section 4.1, mask size `h_p ≥ n_F + n_D` | Same (`h_ρ = s + 2 ≥ 1 + s`) |
+| Evaluation domain kept at the same size | Section 5 | Same (`|D| = 512` at depth 7) |
+| Size of the trace masks | Eq. (10): `h ≥ 2(e·n_F + n_D)`, here `2(1 + s)` for every column | **Different.** Each column uses `h = s + 3`, and one extra column `m` of `2s + 3` coefficients absorbs the dependence on `g·x` through `Q' = Q + m(gX)`. This keeps `|D| = 512`; doubling every mask would need `|D| = 1,024` (see "Does zero knowledge cost 2×?"). This deviation is ours, justified by Lemma 2 below, and is not covered by the paper |
+| Claim | Perfect honest-verifier zero knowledge of the IOP | Statistical (computational in practice), non-interactive in the random-oracle model; not perfect |
+
+ePrint 2024/1553 (Atapoor, Delpech de Saint Guilhem, Al Kindi) applies the same recipe to a
+STARK-based signature (its Sections 4.2–4.3). Its Theorems 2 and 3 give the soundness bounds used in
+`ZkParameters`. The paper's Section 5 estimates the extra arithmetic at about `1 + 4/(3·log₂|H|)`, or
++22% at `|H| = 64`. The measured proving-only overhead is +22.0% (`results.md`).
 
 ## What is claimed
 
