@@ -1,0 +1,170 @@
+[
+ {
+  "n": 1,
+  "title": "An Optimized Transparent Zero-Knowledge Proving Framework for Privacy-Preserving Credential Verification on Ethereum",
+  "notes": "Good morning. We are presenting our major project: an optimized, transparent zero-knowledge proving framework for privacy-preserving credential verification on Ethereum. In one sentence: a holder can prove that their credential belongs to an issued batch, without revealing which credential it is, using a proof system that needs no trusted setup. In the next half hour we will show the problem, the design, the cryptographic construction, how we built and tested it, the measured results, and what we can and cannot claim.",
+  "minutes": 1
+ },
+ {
+  "n": 2,
+  "title": "Agenda",
+  "notes": "Here is the plan. We start with the problem and why existing approaches fall short, then our objectives and the gap in the literature. The middle part is the design and the cryptography: the architecture, the arithmetization, the privacy attack we found, and the zero-knowledge construction that fixes it. Then implementation and testing, and finally the measured results, an honest assessment against our objectives, limitations, and future work. There is a live demonstration at the end.",
+  "minutes": 0.5
+ },
+ {
+  "n": 3,
+  "title": "A normal Merkle proof shows exactly which credential you hold",
+  "notes": "Let us start with how blockchain credential verification is usually done. The issuer, say a college, puts all its certificates in a Merkle tree and publishes only the root on Ethereum. To prove a certificate is genuine, the student shows the certificate and its authentication path: the sibling hashes on the way to the root, shown in amber here. The verifier recomputes the root and compares. That proves authenticity, but it also reveals exactly which certificate it is and its position in the batch. Show it to three companies and they can link you. We want the verifier to learn only one bit: this person holds some valid credential from this batch.",
+  "minutes": 1.2
+ },
+ {
+  "n": 4,
+  "title": "Why a STARK: zero knowledge without a trusted setup",
+  "notes": "The usual tool for this is a zero-knowledge SNARK such as Groth16. Its proofs are tiny, a few hundred bytes, but it needs a trusted setup: secret parameters that must be destroyed, because whoever keeps them can forge proofs. It also relies on pairing assumptions that are not post-quantum. STARKs need only hash functions and public randomness, which is what transparent means, and they are plausibly post-quantum. The cost is bigger proofs, tens of kilobytes. There is a catch that drove much of our work: a STARK is not zero knowledge by default. The library we use, Winterfell, says so explicitly.",
+  "minutes": 1.2
+ },
+ {
+  "n": 5,
+  "title": "Objectives: five from the proposal, one added by our findings",
+  "notes": "These are the objectives from our approved proposal. One, eliminate the trusted setup. Two, reduce prover memory. Three, improve proving time. Four, keep verification efficient, secure, correct and transparent. Five, evaluate against a baseline. A sixth objective came from our own findings: once we showed that unmasked proofs leak the holder, providing real zero knowledge became essential. The coloured chips are our final assessment, which we justify with evidence later. Two are marked partial: we achieved the memory and time targets, but not through the specific methods the proposal named, witness partitioning and batching.",
+  "minutes": 1.2
+ },
+ {
+  "n": 6,
+  "title": "Literature review and the gap we address",
+  "notes": "We reviewed four groups of work. Blockchain certificate systems anchor a hash or root on-chain but reveal the credential. Anonymous credentials such as CL signatures, Coconut and zk-creds are private, but rely on pairings or trusted setups. STARK theory, FRI, DEEP and Fiat-Shamir, gives us transparency. Most important is Haboeck and Al Kindi, 2024, a careful recipe for adding zero knowledge to FRI-based STARKs. The gap we address is the four points on the right: demonstrating the leak in a credential setting, instantiating the recipe on an existing library without forking it, the short-trace case where the recipe's assumption fails, and measuring the overhead with paired statistics. Our proposal also named eSTARK, Split and Ligerolight; we use them only as context and did not implement them.",
+  "minutes": 1.3
+ },
+ {
+  "n": 7,
+  "title": "Architecture: Ethereum stores only the root; proofs stay off-chain",
+  "notes": "Here is the system. The issuer generates the credentials, builds a Rescue Merkle tree, and publishes only the 32-byte root to our CredentialRegistry contract. Each holder privately receives its credential and path. The verifier reads the root from the contract, fixes the depth and proof parameters itself, never trusting the proof for those, can issue a session identifier, and verifies off-chain. We keep verification off-chain deliberately: verifying a STARK in the EVM would cost far more gas than reading a root, and the chain only needs to be the agreed source of truth for the root.",
+  "minutes": 1.2
+ },
+ {
+  "n": 8,
+  "title": "Threat model: the verifier may know the entire batch",
+  "notes": "Our threat model is deliberately strong. For soundness, the prover may choose every byte of the proof adversarially. For zero knowledge, we assume the verifier sees the whole proof and knows the entire batch: all 128 credentials and their positions. That covers the issuer acting as a verifier, and verifiers who collude. Replay resistance holds when verifiers issue fresh session identifiers. We are explicit about what is out of scope: timing side channels, selective disclosure of attributes, binding a credential to a holder key, and revoking one credential inside a batch.",
+  "minutes": 1
+ },
+ {
+  "n": 9,
+  "title": "Arithmetization: one Merkle path is a 7 × 64 execution trace",
+  "notes": "To prove anything with a STARK, the computation becomes a table, the execution trace. Hashing from the leaf up to the root at depth 7 is eight Rescue hashes. Each hash takes seven round rows and one row that loads the next sibling, so 64 rows. Columns zero to five hold the Rescue state; column six holds the index bit that decides left or right. The AIR has six degree-five transition constraints for the rounds and the swap, a binary constraint on the bit, and boundary assertions: the leaf at row zero and the public root at row 63. We chose Rescue precisely because it is cheap here: one hash is eight rows, where SHA-256 would cost tens of thousands of constraints.",
+  "minutes": 1.3
+ },
+ {
+  "n": 10,
+  "title": "Finding: an unmasked STARK proof identifies the holder",
+  "notes": "This was our key finding. In the non-zero-knowledge modes, the proof opens rows of the trace's extension. If the verifier knows the batch, it can compute the honest trace for each of the 128 candidate credentials and check which one agrees with the opened values. Exactly one matches. We wrote this as a test, verifier_who_knows_the_batch_can_identify_the_holder, and it succeeds. We also found a narrower leak: the index column repeated the index bit, which revealed the position. We fixed that for the plain modes with pseudorandom filler, but that does not stop the full attack, because the Rescue columns are still deterministic. The only real fix is to mask everything, which is the zk mode. Against the zk mode the same attack finds no candidate.",
+  "minutes": 1.3
+ },
+ {
+  "n": 11,
+  "title": "The zk mode instantiates HK24 with one adaptation for short traces",
+  "notes": "Our zero-knowledge mode follows the Haboeck and Al Kindi recipe. Step one: every trace column gets a random multiple of the vanishing polynomial Z_H, which is zero on the trace rows, so the constraints still hold, but every value the verifier sees is random. Step two is our adaptation. A quotient value at x also depends on the row at g times x, which is not opened. The recipe covers this by doubling every mask, but at depth 7 that needs masks larger than the trace domain, forcing a domain of 1,024 points. Instead we commit one extra random column m and add m of gX to the quotient; it acts as a one-time pad, and the domain stays at 512. Step three: the quotient chunks get telescoping masks that cancel. Step four: a random batching mask R is committed first, and the batched polynomial f is sent in full. We do not claim the shifted column is new; we did not find it in the sources we checked.",
+  "minutes": 1.6
+ },
+ {
+  "n": 12,
+  "title": "The protocol, made non-interactive with a Blake3 transcript",
+  "notes": "This is the full interactive protocol. On the left is what the prover computes; the arrows are the messages. The prover commits to the masked trace and m, receives constraint coefficients, commits to the masked quotient chunks and R, receives the out-of-domain point z, sends evaluations at z and gz, receives batching weights, sends f in full, receives query positions, and opens both trees there. The verifier accepts if the Merkle openings verify, the out-of-domain equation holds, and f equals R plus B at every query. In the real proof every verifier message is derived from a Blake3 transcript seeded with the root, the session identifier and the parameters: Fiat-Shamir.",
+  "minutes": 1.2
+ },
+ {
+  "n": 13,
+  "title": "Parameters: 84 conjectured, 41 proven bits; a research setting",
+  "notes": "These are the parameters per depth. Masking raises the code rate, so the zk mode needs more queries than the plain modes, 37 instead of 28 at depth 7, to keep about 83 conjectured bits. We always report three numbers: conjectured, and Winterfell's proven bounds in the list-decoding and unique-decoding regimes. 84 conjectured and 41 proven bits is fine for a research prototype but is not production-grade, and we say so. Our sensitivity analysis shows that 100 bits at depth 7 needs blowup 16, and 128 bits is not reachable with this field and formula. The implemented parameters were not changed by that analysis.",
+  "minutes": 1.2
+ },
+ {
+  "n": 14,
+  "title": "What we claim, and what we do not",
+  "notes": "We want to be precise about the security claims. Honest-verifier zero knowledge of the interactive protocol is proved, statistically, and we implemented the simulator. Perfect zero knowledge is not achieved, because unlike the recipe we do not exclude out-of-domain points inside the evaluation domain. Non-interactive zero knowledge in the random-oracle model is argued, and we name the two informal steps. Soundness is a structural argument with an estimated level, not a proof for our modified protocol. Unlinkability needs fresh masks for every proof. Credential-tree secrecy relies on the 128 bits of entropy in each credential, because leaves are unsalted. This table is the honest boundary of the work.",
+  "minutes": 1.3
+ },
+ {
+  "n": 15,
+  "title": "Implementation: Rust prover, Solidity anchor, React demonstrator",
+  "notes": "On to implementation. The core is a Rust workspace of three crates: merkle-core for Rescue and witnesses, issuer, and prover-verifier with the AIR, every proving mode, and the zero-knowledge module. Winterfell has no extension point for extra committed polynomials or masked batching, so the zk mode reuses Winterfell's public crates, field arithmetic, FFT, Merkle trees and the Air trait, and implements its own prover, verifier and proof format, without forking the library. The Ethereum side is a minimal Solidity contract with Hardhat and ethers. The demonstrator is a React app talking to a small local Node adapter that runs the real binaries.",
+  "minutes": 1.2
+ },
+ {
+  "n": 16,
+  "title": "Optimizations kept only after a measured, established gain",
+  "notes": "Before optimizing we fixed the measurements. The original 35 megabyte memory figure was actually cargo's own memory; the prover used about 3.7 megabytes. And an earlier 20 percent speed-up was noise. Profiling then showed Rescue dominates: constraint evaluation is about 46 percent of proving, FRI under 3 percent. So: exact Rescue arithmetic, with one modular reduction per row and an addition chain for the inverse S-box, gave minus 14 percent proving time. Compact commitment storage, which stops storing the Merkle levels near the leaves, gave minus 36 percent heap with byte-identical proofs. And sending the small DEEP polynomial in full instead of folding gave 18 percent smaller proofs and 42 percent faster verification. Folding factor 16, the original idea, gave no proving gain and made verification 78 percent slower, so we dropped it.",
+  "minutes": 1.5
+ },
+ {
+  "n": 17,
+  "title": "Seven integration flaws found and fixed in the verifier",
+  "notes": "Testing the original verifier adversarially found seven flaws. The most serious: the verifier accepted whatever security parameters the proof declared, so a forged proof with two queries verified. The tree depth was not enforced. The first hash was not constrained to be a real leaf. Root values above the field modulus were silently reduced. A single flipped bit in a length prefix could make the decoder request ten gigabytes and abort the process. An unread field gave a second valid encoding. And the index column leaked the leaf position. All are fixed and tested. A sweep that corrupts every byte of a proof with three bit patterns, 139,761 proofs, accepts none and crashes on none.",
+  "minutes": 1.3
+ },
+ {
+  "n": 18,
+  "title": "Smart contract: a minimal trust anchor for the root",
+  "notes": "The contract is intentionally minimal. It stores one bytes32 root, only the deploying issuer can update it, and each update emits an event, so the history is public. There is no proof logic on-chain. The two 128-bit limbs of the Rescue root are packed into the bytes32, little-endian, and values at or above the field modulus are rejected in both directions. Publishing the first root used 45,708 gas in our recorded end-to-end run on the local Hardhat chain; that is one observation, not a benchmark. Verification costs no gas because it is off-chain. Everything ran on a local chain; we did not deploy to a public network.",
+  "minutes": 1
+ },
+ {
+  "n": 19,
+  "title": "Demonstrator: the real prover behind a four-page web app",
+  "notes": "This is the demonstrator. On the left, the Credential and Batch page: we issue a batch of 128 credentials with the Rust issuer, deploy the registry to the local chain, and publish the root, with explicit confirmation for each blockchain action. On the right, the ZK Proof page: we pick a credential, generate a zero-knowledge proof, about 19 kilobytes in a few milliseconds, and verify it against the root read from the registry. The browser never sees the witness; a local adapter runs the real binaries. We packaged this for a fresh laptop and tested it from a clean extraction.",
+  "minutes": 1
+ },
+ {
+  "n": 20,
+  "title": "Testing: 63 automated tests, a full protocol test, and a packaged self-test",
+  "notes": "Testing has three layers. Sixty-three automated tests: 56 in Rust, including 16 for zero knowledge, such as the simulator, the failing identification attack, and a test that reproduces one holder's proof transcript with another holder's witness, and 7 contract tests. Second, an end-to-end script runs the whole protocol on a fresh local chain and checks every rejection case: wrong root, swapped limbs, wrong depth or mode, corrupted proof, tampered witness, replay in another session, and an old proof after root rotation. All pass. Third, the packaged demo has a self-test, which passed after extraction into an empty folder.",
+  "minutes": 1.2
+ },
+ {
+  "n": 21,
+  "title": "Evaluation method: paired, core-pinned runs with bootstrap intervals",
+  "notes": "Every number we show comes from this method. One laptop core, an Intel i5-8250U under WSL2, pinned. Each configuration runs in 15 fresh processes, in an order that rotates every run, so background noise hits all configurations equally. Verification and proof size depend on the witness, so they are measured over 30 witnesses. For each pair we report the median paired difference with a 95 percent bootstrap interval, and we call a difference established only if the interval excludes zero. We compare three configurations: the original implementation rebuilt under identical measurement code, our optimized non-zero-knowledge mode, and the zk mode.",
+  "minutes": 1
+ },
+ {
+  "n": 22,
+  "title": "Depth 7: zero knowledge costs less than the optimizations saved",
+  "notes": "Here are the depth-7 medians, normalized to the original implementation, which is the grey bar at 1.0. Green is our optimized non-zero-knowledge prover; indigo is the zk mode. The zk mode is about as fast end to end as the original, verifies 25 percent faster, and uses less heap, but its proof is about 20 percent larger. In other words, the optimizations paid for most of the cost of adding zero knowledge. The absolute values: about 2.6 milliseconds to prove, 159 microseconds to verify, and 19 kilobytes per proof.",
+  "minutes": 1.3
+ },
+ {
+  "n": 23,
+  "title": "The price of zero knowledge, against our optimized prover",
+  "notes": "Measured against our own optimized prover, the right baseline for the cost of privacy alone, zero knowledge costs 16.4 percent more proving time, 28.6 percent more verification time, 48.2 percent larger proofs and 42 percent more heap. All of these intervals exclude zero. Where does it come from? 37 queries instead of 28, because masking raises the code rate; three more composition columns and the batching mask; one extra trace column; and generating the random masks. Notably the trace build itself does not change.",
+  "minutes": 1
+ },
+ {
+  "n": 24,
+  "title": "The relative cost of zero knowledge falls as the tree grows",
+  "notes": "Because the masks have a nearly fixed size, the relative cost of zero knowledge falls as the trace grows. Proving overhead drops from about 17 percent at depth 7 to under 2 percent at depth 63, and the proof-size overhead from about 51 percent to 6 percent. Verification overhead does not fall monotonically: at depth 63 the optimized mode needs one folding layer again, while the zk mode always sends the polynomial in full. Each depth here uses five runs and one witness, so these are indicative scaling trends; depths 31 and 63 use generated paths, since such trees cannot be built.",
+  "minutes": 1.2
+ },
+ {
+  "n": 25,
+  "title": "Assessment against the objectives",
+  "notes": "Back to our objectives, with the evidence. The trusted setup is eliminated. Memory: heap down 36 percent, but the saving comes from commitment storage, not from witness partitioning as the proposal phrased it, so we mark the method as partial. Proving time: minus 14 percent, from arithmetic rather than new batching. Verification, security and correctness: verification 42 percent faster, seven flaws fixed, replay protection added, and zero knowledge provided. Evaluation: paired benchmarks across five depths with automatic tables and charts, but on one machine. And the added zero-knowledge objective is achieved with the precise status we showed earlier.",
+  "minutes": 1.2
+ },
+ {
+  "n": 26,
+  "title": "Limitations we state openly",
+  "notes": "These are our limitations, stated openly. Non-interactive zero knowledge is argued but not fully proved. Soundness of the modified protocol is estimated, not proved, and the security level is research-grade. Perfect zero knowledge is not achieved. Proofs are not succinct, because we send the batched polynomial in full; that is fine up to depth 63 but not for huge trees. The shifted mask column is an adaptation, not an established novelty. The credential model is minimal: no holder key, no attributes, no per-credential revocation, and unsalted leaves. Zero knowledge needs depth 7 or more, everything was measured on one machine, and everything ran on a local chain.",
+  "minutes": 1
+ },
+ {
+  "n": 27,
+  "title": "Conclusion and future work",
+  "notes": "To conclude. Unmasked STARK membership proofs are not private: a verifier who knows the batch identifies the holder. We instantiated the Haboeck and Al Kindi recipe on an unmodified Winterfell library, with one adaptation that keeps the domain small at depth 7. Zero knowledge costs 16 percent proving time and 48 percent proof size at 128 credentials, yet the zk prover is as fast end to end as the original implementation and verifies 25 percent faster, thanks to our optimizations. Next steps: salted leaves and a full non-interactive proof, perfect zero knowledge, folding for succinctness, higher provable security, holder binding and revocation, and other platforms including the browser.",
+  "minutes": 1.2
+ },
+ {
+  "n": 28,
+  "title": "Thank you. Questions?",
+  "notes": "Thank you for your attention. We are happy to take questions, and we can show the live demonstration now: issuing a batch, publishing the root, and generating and verifying a zero-knowledge proof against it.",
+  "minutes": 0.5
+ }
+]

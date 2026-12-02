@@ -70,3 +70,12 @@ evaluation/output/
 Thumbs.db
 desktop.ini
 *:Zone.Identifier
+
+# Frontend: build output and generated demonstration data
+frontend/dist
+frontend/node_modules
+frontend/.demo-data/
+
+# Demo runtime state
+demo/logs/
+demo/.bin-dir

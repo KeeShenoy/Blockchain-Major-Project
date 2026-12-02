@@ -1,0 +1,668 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body>
+<h1>Zero-Knowledge Membership Proofs from a Transparent STARK for Ethereum-Anchored Credentials: Instantiation, Analysis, and Measured Cost</h1>
+<p class="authors">Author&nbsp;One, Author&nbsp;Two, Author&nbsp;Three, and Faculty&nbsp;Guide
+</p>
+<p class="thanks">Manuscript prepared November 2026. The authors are with [Department, Institution]. Corresponding author: [name, e-mail].</p>
+
+<p class="abstract"><strong><em>Abstract</em>—</strong>Transparent STARKs can prove that a credential belongs to an issued Merkle batch, without a trusted
+setup and with only hash-based assumptions. Many STARK libraries, however, do not randomize what
+they reveal. We show that, without masking, a verifier who knows the batch, such as the issuer, can
+identify which credential a proof was made for. We then instantiate the zero-knowledge recipe of
+Haböck and Al&nbsp;Kindi for a Rescue Merkle-membership STARK, on the public crates of the Winterfell
+library and without modifying it. The instantiation uses the canonical quotient split with
+telescoping masks, and a batching mask after which the batched DEEP polynomial is sent in full,
+which their decoupling lemma covers. It departs from the recipe in one respect, for short traces. A
+single auxiliary committed column $m$ is added to the quotient as $m(gX)$, instead of doubling
+every trace mask to cover the shifted openings. At tree depth 7 the doubled masks would violate the
+recipe's own bound $h\le|H|$ on a 512-point domain and force a 1,024-point domain; with $m$, the
+domain stays at 512 points. At depths 15–63 the analytical advantage is marginal. We do not claim
+that this device is new. We prove statistical honest-verifier zero knowledge of the interactive
+protocol, argue non-interactive zero knowledge in the random-oracle model, and identify two steps of
+that argument that remain informal. Security is estimated at 84 conjectured and 41 proven bits:
+adequate for a research prototype, not for production. Paired measurements at depth 7 (128
+credentials) show that zero knowledge costs $+16.4\%$ proving time, $+28.6\%$ verification time,
+$+48.2\%$ proof size, and $+42.0\%$ peak heap relative to an optimized non-zero-knowledge prover.
+The zero-knowledge prover remains as fast end to end as the original implementation, and its
+relative overhead falls with depth. Ethereum stores only the batch root; proofs are generated and
+verified off-chain.</p>
+<p class="keywords"><strong><em>Index Terms</em>—</strong>Zero-knowledge proofs, STARK, transparent setup, Merkle membership, privacy-preserving credentials,
+Ethereum, Rescue hash, FRI, DEEP-ALI, performance evaluation.</p>
+<h2>I. INTRODUCTION</h2>
+<p>AN issuer that commits a batch of credentials to a Merkle tree and publishes the
+root on a blockchain gives every holder a simple way to prove authenticity: reveal the credential
+and its authentication path. That proof also reveals <em>which</em> credential it is. A
+zero-knowledge proof of membership removes the disclosure: the verifier learns only that
+<em>some</em> credential in the batch is known to the prover. Succinct arguments with a trusted
+setup, such as Groth16&nbsp;[1] and the SNARKs used by Zerocash&nbsp;[2] and
+zk-creds&nbsp;[3], give very small proofs, but they rely on structured reference strings and
+pairing-based assumptions. Transparent STARKs&nbsp;[4], [5] rely only on collision-resistant
+hashing and the random-oracle model, and their prover is fast when the statement uses an
+arithmetization-oriented hash such as Rescue&nbsp;[6].</p>
+<p>A STARK is not zero knowledge by default. It reveals evaluations of the execution trace, the
+quotient, and the polynomials of the low-degree test, and each is a deterministic function of the
+witness unless it is randomized. Winterfell 0.13.1, a Rust STARK library&nbsp;[7], states
+that it does not provide perfect zero knowledge. Haböck and Al&nbsp;Kindi&nbsp;[8] give a careful
+treatment of zero knowledge for FRI-based STARKs. They report gaps in the zero-knowledge treatment
+of several production codebases (Plonky2, RISC&nbsp;Zero, Triton), since patched, and identify quotient
+decomposition as a source of mistakes. Masking is not free. It raises the degree of the committed
+polynomials, and so the code rate, which means more queries for the same security. For short traces
+it can also push the masks past the size of the trace domain.</p>
+<p>This paper instantiates and measures zero knowledge for one concrete statement: a holder proves
+knowledge of a two-element credential and a Rescue authentication path to an Ethereum-anchored root.
+We make four contributions.</p>
+<ol><li><em>Leakage of unmasked proofs.</em> A reproducible identification attack: a verifier that knows
+the batch matches the opened trace rows of a non-zero-knowledge proof against each candidate
+credential, and finds the holder (Section&nbsp;IV).</li><li><em>An instantiation of the recipe of&nbsp;[8].</em> It is built on Winterfell's public crates,
+without forking the library, and we give an element-by-element correspondence with&nbsp;[8]
+(Table&nbsp;II). The one design departure, an auxiliary shifted mask column for the
+next-row dependence, is an adaptation for short traces. We quantify exactly where it matters, and
+where it does not (Section&nbsp;V).</li><li><em>Analysis with explicit status.</em> We prove statistical honest-verifier zero knowledge of
+the interactive protocol, following the lemma structure of&nbsp;[8], and implement the
+corresponding simulator. We argue non-interactive zero knowledge in the random-oracle model, and
+we name the steps that are not proved. We explain how the security parameters are derived, and
+what they do and do not guarantee (Section&nbsp;VI).</li><li><em>Measured cost.</em> Paired measurements in fresh, core-pinned processes, with bootstrap
+confidence intervals, compare the original implementation, an optimized non-zero-knowledge
+prover, and the zero-knowledge prover, at depths 7 to 63 (Sections&nbsp;VIII
+and&nbsp;IX).</li></ol>
+<p><em>Scope.</em> The statement is Merkle membership. There is no attribute-based selective disclosure,
+no per-credential revocation, and no binding of a credential to a holder key
+(Section&nbsp;XI). Ethereum stores and serves only the root; proving and verification
+are off-chain. The original project proposal mentioned eSTARK&nbsp;[9], Split&nbsp;[10], and
+Ligerolight&nbsp;[11]. None of their techniques is implemented here, and we cite them only
+for context.</p>
+<h2>II. BACKGROUND AND RELATED WORK</h2>
+<h3>A. STARKs, AIR, DEEP, and FRI</h3>
+<p>A STARK&nbsp;[4], [5] encodes a computation as an execution trace over a multiplicative
+subgroup $H=\langle g\rangle$ of size $n$. An algebraic intermediate representation (AIR) states
+transition constraints between consecutive rows, and boundary assertions. The prover evaluates each
+interpolated column over a larger domain $D$ (here $|D|=8n$), commits to the rows with a Merkle tree,
+and proves that a random combination of constraint quotients has bounded degree. DEEP-ALI&nbsp;[12]
+samples an out-of-domain point $z$ and checks the constraints at $z$ from claimed values at $z$ and
+$gz$. All committed polynomials are then combined into one DEEP quotient, whose proximity to a
+Reed–Solomon code is tested with FRI&nbsp;[13]. Batched testing of affine combinations rests on
+proximity gaps&nbsp;[14]. The protocol is made non-interactive by the BCS
+transformation&nbsp;[15], Fiat–Shamir&nbsp;[16] over Merkle commitments, in the random-oracle
+model&nbsp;[17]; Chiesa and Yogev&nbsp;[18] give a systematic treatment. Deployed systems often
+choose parameters from a conjectured soundness formula&nbsp;[19]. Block et
+al.&nbsp;[20] analyse the Fiat–Shamir security of FRI, and Block and Tiwari&nbsp;[21] show
+that provable non-interactive security can be 21–63 bits below the conjectured value for
+deployed parameters.</p>
+<h3>B. Zero knowledge for STARKs</h3>
+<p>Zero knowledge&nbsp;[22] requires that the verifier's view be simulatable from the statement.
+Haböck and Al&nbsp;Kindi&nbsp;[8] revisit the masking construction of Aurora&nbsp;[23] for
+FRI-based univariate systems. They show that a mask polynomial on the batched polynomial is
+essential, because FRI folding also folds the trace randomizers, and they note that an earlier
+version of a FRI tutorial&nbsp;[24] misinterpreted this step. Their construction has four parts:</p>
+<ul><li>witness polynomials randomized outside the trace domain, $\hat w=w+v_H\,r$ (their Protocol 1);</li><li>a batching mask $R$ with $|H|+h-1$ coefficients, committed before the batching randomness, so
+that the batched polynomial is independent of the witness (their Protocol 2, Lemma 2, and Remark 3);</li><li>three quotient decompositions. The FFT-type split needs witness masks of size
+$2d(e\,n_F+n_D)+n_D$ (their eq.&nbsp;(3)). The canonical and Lagrange splits use telescoping masks in the
+style of PLONK&nbsp;[25] (their Section 4), with witness masks
+$2(e\,n_F+n_D)\le h\le|H|$ (their eq.&nbsp;(10)), where $e$ is the extension degree, $n_F$ the number
+of out-of-domain points, $n_D$ the number of FRI queries, and the factor 2 covers the translates by
+$g$;</li><li>perfect honest-verifier zero knowledge of each resulting IOP (their Theorems 4, 6, 7, and 8).</li></ul>
+<p>They also observe that the evaluation domain can be kept when $h\ll|H|$ (their Section 5).
+Atapoor et al.&nbsp;[26] construct a zero-knowledge STARK-based signature over the RPO
+permutation, with DEEP-ALI and BCS in the random-oracle model, Blake3 as the hash, and parameter
+sets reported at 113 and 122 bits. Winterfell's proven-security estimator implements their
+round-by-round soundness theorems&nbsp;[7].</p>
+<h3>C. Private credential membership and blockchains</h3>
+<p>Anonymous credentials based on CL signatures&nbsp;[27] and the ledger-oriented Coconut
+scheme&nbsp;[28] support selective disclosure, under RSA or pairing-based assumptions.
+Zerocash&nbsp;[2] popularized zero-knowledge Merkle membership with a trusted-setup SNARK.
+zk-creds&nbsp;[3] uses general-purpose zkSNARKs so that credential issuers need not hold
+signing keys. W3C's Verifiable Credentials&nbsp;[29] standardize the data model, not the proof
+system. Blockchain certificate verification is a large application area&nbsp;[30], and
+anchoring a digest on-chain while computing off-chain is a common architecture&nbsp;[31].
+Kuznetsov et al.&nbsp;[32] propose an aggregation scheme for zero-knowledge proofs over
+Merkle trees, evaluated on Ethereum block data. Ligerolight&nbsp;[11] gives an IOP-based
+zero-knowledge argument with a batch zero-knowledge inner-product argument, benchmarked on a Merkle
+authentication path. Split&nbsp;[10] reduces SNARK prover memory by partitioning circuits with
+hash circuits. Poseidon&nbsp;[33] and Rescue&nbsp;[6], [34] make in-circuit hashing
+cheap.</p>
+<h3>D. Gap</h3>
+<p>The recipe of&nbsp;[8] and complete zero-knowledge STARKs for other statements&nbsp;[26]
+exist. We did not find a study that (i) demonstrates the identification risk of unmasked STARK
+membership proofs in a credential setting; (ii) adds zero knowledge to an existing STARK library
+without forking it, with an element-by-element account of how the recipe is instantiated; (iii)
+examines the short-trace regime, where $h\ll|H|$ fails; and (iv) measures the overhead against an
+optimized non-zero-knowledge baseline with paired statistics. The contribution is an
+instantiation and an evaluation, not a new zero-knowledge technique.</p>
+<h2>III. SYSTEM AND THREAT MODEL</h2>
+<p>[[WIDE-START]]</p>
+<p><img src="figures/fig_architecture.png" alt="Figure 1"></p>
+<p class="caption">Fig. 1. System architecture. The issuer publishes the batch root to the CredentialRegistry
+contract and gives each holder its credential and path off-chain. The verifier reads the root from
+the contract, fixes the depth and proof parameters itself, optionally issues a session identifier,
+and verifies the proof off-chain.</p>
+<p>[[WIDE-END]]</p>
+<h3>A. Roles</h3>
+<p>Fig.&nbsp;1 shows the roles. The <em>issuer</em> generates $2^d$ credentials
+$v^{(j)}=(v^{(j)}_0,v^{(j)}_1)\in\mathbb{F}^2$. In the implementation each component is a uniformly random
+64-bit value, so each credential has 128 bits of entropy. The issuer computes unsalted leaves
+$\ell_j=\mathrm{Rescue}(v^{(j)}_0,v^{(j)}_1,0,0)$, builds a binary Merkle tree with Rescue
+compression, and publishes the root $\mathsf{rt}\in\mathbb{F}^2$ to an Ethereum contract. The contract stores one
+<code>bytes32</code> value, accepts updates only from the issuer's address, and emits an event per
+update. It verifies no proofs. The <em>holder</em> receives $v^{(j)}$ and its authentication path. The
+<em>verifier</em> reads $\mathsf{rt}$ from the contract, fixes the tree depth $d$ and the proof parameters
+from its own configuration, never from the proof, and may issue a fresh session identifier $\sigma$
+that is bound into the proof.</p>
+<h3>B. Relation</h3>
+<p>Let $\mathbb{F}$ be the prime field of order $p=2^{128}-45\cdot2^{40}+1$. For public $(\mathsf{rt},d,\sigma)$, the
+relation is</p>
+<p class="equation">$$\mathcal{R}=\Big\{\big((\mathsf{rt},d,\sigma),(v,i,\pi_{\mathrm{path}})\big) : \mathrm{Root}_{d}(\ell_v, i, \pi_{\mathrm{path}})=\mathsf{rt}\Big\}, \qquad\text{(1)}$$</p>
+<p>where $\ell_v=\mathrm{Rescue}(v_0,v_1,0,0)$, $i&lt;2^d$, and $\mathrm{Root}_d$ recomputes the root from
+the leaf, the index bits, and the $d$ siblings. The session identifier does not change the
+relation. It enters the Fiat–Shamir transcript, so a proof made for one session fails for every
+other.</p>
+<h3>C. Threat model and goals</h3>
+<p><em>Soundness</em>: a prover that does not know a witness for $(\mathsf{rt},d)$ must be rejected, even if it
+chooses all proof bytes adversarially. <em>Zero knowledge</em>: the verifier learns nothing beyond
+membership, even though it sees the full proof and knows the <em>entire batch</em>: all $2^d$
+credentials and their positions. This covers an issuer acting as verifier, and colluding verifiers.
+Adversaries make at most $q$ random-oracle queries. Timing and cache side channels on the prover
+are out of scope. <em>Replay resistance</em> holds only when verifiers issue fresh session
+identifiers. We do <em>not</em> target selective disclosure, holder binding, one-time use, or
+per-credential revocation. Publishing a new root invalidates all proofs for the old batch.</p>
+<h2>IV. LEAKAGE OF UNMASKED PROOFS</h2>
+<p>The AIR (Section&nbsp;V-A) has 7 columns and $n=8(d+1)$ rows. Given a candidate credential and
+the batch, every entry of the honest trace is determined, except the free cells of the index
+column discussed below. An unmasked proof opens rows of the trace's low-degree extension at $s$
+query positions, and at $z,gz$. A batch-aware verifier therefore recomputes the extension of each
+candidate trace and checks agreement with the opened values; for depth 7 that is 128 candidates.
+The project test <code>verifier_who_knows_the_batch_can_identify_the_holder</code> runs this
+attack against the non-zero-knowledge modes and identifies the holder.</p>
+<p>A narrower leak concerned the index column alone. Column 6 once repeated the index bit across each
+8-row cycle, so its opened evaluations determined the index (test
+<code>leaf_index_is_not_recoverable_from_the_index_column</code>). The non-zero-knowledge modes
+now constrain column 6 only where the bit is read, and fill the other rows with pseudorandom
+values. That defeats the column attack but not the full-trace attack, since the Rescue state
+columns remain deterministic. Unmasked proofs also let any verifier test a <em>guessed</em>
+credential, so low-entropy credential contents would be exposed even without the batch.</p>
+<h2>V. CONSTRUCTION</h2>
+<h3>A. AIR and notation</h3>
+<p>Columns 0–5 hold a Rescue state of width 6 (rate 4, capacity 2, S-box exponent $\alpha=5$). Each
+hash takes 7 round rows and one node-loading row, so $n=8(d+1)$. Six transition constraints of
+degree 5 enforce a round in round rows. In loading rows they keep or swap the accumulated digest
+according to the index bit in column 6, and reset the capacity. A degree-2 constraint makes the bit
+binary in loading rows. Six assertions fix the root at the last row, the zero-extension of the leaf
+at row 0, and the capacity resets. Round constants and the round/loading flag are periodic columns
+of period 8. Write $Z_H(X)=X^n-1$, $D$ for a coset of size $8n$ of a group containing $H$, chosen
+so that $D\cap H=\emptyset$ (hence $gD=D$), and $s$ for the number of queries. With the AIR's
+constraints $C_j$, their divisors $Z_j$, and random coefficients $\alpha_j$, the composition is</p>
+<p class="equation">$$\mathcal{Q}(X)=\sum_j \alpha_j\,\frac{C_j\big(T(X),T(gX)\big)}{Z_j(X)}, \qquad\text{(2)}$$</p>
+<p>which is a polynomial exactly when the constraints hold on $H$. There is no field extension. All
+challenges lie in $\mathbb{F}$, so the extension degree of&nbsp;[8] is $e=1$, and we use $n_F=1$
+out-of-domain point. Table&nbsp;I collects the notation.</p>
+<p class="caption">TABLE I</p>
+<p class="caption">Notation.</p>
+<table class='tab'><tr class=""><th class="l">Symbol</th><th class="l">Meaning</th></tr><tr class=""><th class="l">$\mathbb{F}$, $p$</th><th class="l">Prime field, $p=2^{128}-45\cdot2^{40}+1$</th></tr><tr class=""><th class="l">$d$, $\mathsf{rt}$</th><th class="l">Tree depth; Merkle root of the batch</th></tr><tr class=""><th class="l">$H=\langle g\rangle$, $n$</th><th class="l">Trace domain, $n=|H|=8(d+1)$</th></tr><tr class=""><th class="l">$D$</th><th class="l">Evaluation domain, $|D|=8n$, $D\cap H=\emptyset$</th></tr><tr class=""><th class="l">$Z_H$</th><th class="l">Vanishing polynomial $X^n-1$ of $H$</th></tr><tr class=""><th class="l">$T_i$, $\tilde{T}_i$</th><th class="l">Trace column $i$ and its masked version</th></tr><tr class=""><th class="l">$m$</th><th class="l">Shifted mask column</th></tr><tr class=""><th class="l">$\mathcal{Q}$, $Q'$, $\tilde{Q}_j$</th><th class="l">Composition quotient, $\mathcal{Q}+m(gX)$, masked chunks</th></tr><tr class=""><th class="l">$k$</th><th class="l">Number of quotient chunks</th></tr><tr class=""><th class="l">$R$, $B$, $f$</th><th class="l">Batching mask, DEEP batch, $f=R+B$</th></tr><tr class=""><th class="l">$z$, $\mathcal{X}$, $s$</th><th class="l">Out-of-domain point; query set; number of queries</th></tr><tr class=""><th class="l">$h$, $h_m$, $h_\rho$</th><th class="l">Mask sizes (coefficients) of $r_i$, $m$, $\rho_j$</th></tr><tr class=""><th class="l">$L$</th><th class="l">Coefficients of $f$, $L=n+h-1$</th></tr></table>
+<p>[[WIDE-START]]</p>
+<p><img src="figures/fig_protocol.png" alt="Figure 2"></p>
+<p class="caption">Fig. 2. The interactive protocol underlying $\Pi_{\mathrm{zk}}$. Left: prover computation. Arrows:
+messages. All verifier messages are public coins, derived non-interactively from a Blake3-based
+transcript seeded with $(\mathsf{rt},\sigma)$ and the parameters.</p>
+<p>[[WIDE-END]]</p>
+<h3>B. Trace randomization</h3>
+<p>The prover interpolates each trace column to $T_i$ with $\deg T_i&lt;n$, samples $r_i$ uniformly with
+$\deg r_i&lt;h$, and commits to</p>
+<p class="equation">$$\tilde{T}_i(X)=T_i(X)+Z_H(X)\,r_i(X),\qquad i=0,\dots,6, \qquad\text{(3)}$$</p>
+<p>exactly as in&nbsp;[8, Protocol 1]. $\tilde{T}_i$ agrees with the trace on $H$, so the AIR is
+unchanged.</p>
+<h3>C. The shifted mask column</h3>
+<p>Opening the quotient at a query $x$ reveals a value that, by&nbsp;(2), depends on the
+trace at $x$ and at $gx$. The row at $gx$ is generally not opened. In&nbsp;[8] this is handled by
+enlarging every witness mask to cover the translates by $g$: for the canonical split,
+$2(n_F+n_D)\le h\le|H|$&nbsp;[8, eq.&nbsp;(10)], i.e. $h\ge 2s+2$ here. We instead commit, in the
+trace tree, one extra column $m$, uniform with $\deg m&lt;h_m$, that no constraint mentions, and use</p>
+<p class="equation">$$Q'(X)=\mathcal{Q}(X)+m(gX). \qquad\text{(4)}$$</p>
+<p>At a query $x$ with $gx\notin\mathcal{X}$, the value $m(gx)$ is never opened. It acts as a one-time pad on
+$\mathcal{Q}(x)$. When $gx\in\mathcal{X}$, both rows are opened, and $\mathcal{Q}(x)$ is a public function of them. Each
+trace mask then covers only $\mathcal{X}\cup\{z,gz\}$, and the shifted points are covered once, by $m$. This
+is not equivalent to the construction of&nbsp;[8], which makes $\tilde{T}_i(gx)$ itself uniform. It
+needs its own argument (Lemma&nbsp;2). We did not find the device in&nbsp;[8] or in the
+other sources we examined, but we have not surveyed production provers' code, and we do not claim
+it is new. It cannot help a cheating prover: $m(gX)$ is a polynomial, so $Q'$ is a polynomial iff
+$\mathcal{Q}$ is.</p>
+<h3>D. Quotient chunks</h3>
+<p>Following the canonical decomposition of&nbsp;[8, Sec.&nbsp;4.1] with chunk length $n$, let
+$k=\lceil(\deg Q'+1)/n\rceil$ and write $Q'=\sum_{j=0}^{k-1}X^{jn}Q'_j$ with $\deg Q'_j&lt;n$. With
+$\rho_0,\dots,\rho_{k-2}$ uniform of degree below $h_\rho$, set</p>
+<p class="equation">$$\begin{aligned}\tilde{Q}_0&amp;=Q'_0+X^n\rho_0,\\\tilde{Q}_j&amp;=Q'_j+X^n\rho_j-\rho_{j-1}\quad(1\le j\le k-2),\qquad\text{(5)}\\\tilde{Q}_{k-1}&amp;=Q'_{k-1}-\rho_{k-2}.\end{aligned}$$</p>
+<p>The masks telescope, so $\sum_j X^{jn}\tilde{Q}_j=Q'$&nbsp;[25], [8].</p>
+<h3>E. Batched polynomial</h3>
+<p>As in&nbsp;[8, Protocol 2], the prover samples $R$ uniformly with $L=n+h-1$ coefficients, and
+commits to the rows of $(\tilde{Q}_0,\dots,\tilde{Q}_{k-1},R)$ in a second tree <em>before</em> the batching
+weights are drawn. After receiving $z$ it sends $\tilde{T}_i(z)$ and $\tilde{T}_i(gz)$ for $i=0,\dots,7$ (with
+$\tilde{T}_7:=m$), and $\tilde{Q}_j(z)$. After receiving independent weights $a_i$ and $c_j$, it computes</p>
+<p class="equation">$$\begin{gathered}B(X)=\sum_{i=0}^{7}a_i\left[\frac{\tilde{T}_i(X)-\tilde{T}_i(z)}{X-z}+\frac{\tilde{T}_i(X)-\tilde{T}_i(gz)}{X-gz}\right]\\ +\sum_{j=0}^{k-1}c_j\,\frac{\tilde{Q}_j(X)-\tilde{Q}_j(z)}{X-z}, \end{gathered}\qquad\text{(6)}$$</p>
+<p>and sends $f=R+B$ <em>in full</em>, as $L$ coefficients. Since $\deg\tilde{T}_i&lt;n+h$, $\deg m&lt;h_m\le L$, and
+$\deg\tilde{Q}_j&lt;n+h_\rho\le L$, we have $\deg B&lt;L$. The fixed length of $f$ therefore enforces the degree
+bound. No FRI folding is run. The verifier's check of $f$ at the queries is FRI's final check with
+zero folding rounds. Revealing the entire batched polynomial is covered by&nbsp;[8, Lemma 2 and
+Remark 3], which establish that the batched polynomial itself is independent of the witness.</p>
+<h3>F. Verification</h3>
+<p>The verifier replays the transcript, checks both Merkle multiproofs at $\mathcal{X}$, and accepts iff</p>
+<p class="equation">$$\begin{aligned}\mathcal{Q}_{\mathrm{frame}}(z)+m(gz)&amp;=\sum_{j=0}^{k-1}z^{jn}\,\tilde{Q}_j(z), \qquad\text{(7)}\\f(x)&amp;=R(x)+B(x)\quad\forall x\in\mathcal{X}. \qquad\text{(8)}\end{aligned}$$</p>
+<p>Here $\mathcal{Q}_{\mathrm{frame}}(z)$ evaluates&nbsp;(2) on the claimed values
+$(\tilde{T}_{0..6}(z),\tilde{T}_{0..6}(gz))$, and $B(x)$ is computed from the opened rows and the claimed
+out-of-domain values. The verifier rejects $z$ with $z^n=1$, but unlike&nbsp;[8] it does not
+exclude $z\in D$ (Section&nbsp;VI-C). Fig.&nbsp;2 summarizes the protocol, and
+Table&nbsp;II maps each element to&nbsp;[8].</p>
+<p>[[WIDE-START]]</p>
+<p class="caption">TABLE II</p>
+<p class="caption">Correspondence with Haböck and Al&nbsp;Kindi&nbsp;[8] (version of Feb.&nbsp;20, 2025). $e=1$, $n_F=1$, $n_D=s$.</p>
+<table class='tab'><tr class=""><th class="l">Element</th><th class="l">In [8]</th><th class="l">Here</th><th class="l">Relation</th></tr><tr class=""><th class="l">Trace randomization</th><th class="l">$\hat w=w+v_H r$, $r\leftarrow\mathbb{F}_p[X]^{&lt;h}$ (Prot.&nbsp;1)</th><th class="l">$\tilde{T}_i=T_i+Z_H r_i$, $\deg r_i&lt;h$</th><th class="l">Same</th></tr><tr class=""><th class="l">Trace mask size</th><th class="l">$2(e n_F+n_D)\le h\le|H|$ (eq.&nbsp;(10), canonical split)</th><th class="l">$h=s+3$ (covers $\mathcal{X}$, $z$, $gz$, one spare)</th><th class="l">Adapted</th></tr><tr class=""><th class="l">Shifted openings</th><th class="l">Covered by the factor 2 in eqs.&nbsp;(3), (10), (17)</th><th class="l">Auxiliary column $m$, $Q'=\mathcal{Q}+m(gX)$, $h_m=2s+3$</th><th class="l">Not in [8]</th></tr><tr class=""><th class="l">Quotient split</th><th class="l">Canonical $\sum X^{\hat k(i-1)}q_i$ (eq.&nbsp;(7)); masks $t_i$ (Sec.&nbsp;4.1)</th><th class="l">Chunks of length $n$; masks $\rho_j$</th><th class="l">Same (re-indexed)</th></tr><tr class=""><th class="l">Chunk mask size</th><th class="l">$n_F+n_D\le h_p$ (eq.&nbsp;(9))</th><th class="l">$h_\rho=s+2$</th><th class="l">Same, +1 spare</th></tr><tr class=""><th class="l">Batching mask</th><th class="l">$R\leftarrow F[X]^{&lt;|H|+h-1}$ before $\lambda$ (Prot.&nbsp;2)</th><th class="l">$R$ with $L=n+h-1$ coefficients, before $a,c$</th><th class="l">Same</th></tr><tr class=""><th class="l">Batching randomness</th><th class="l">Powers of one $\lambda$ (eq.&nbsp;(2))</th><th class="l">Independent $a_i$ (shared by $z$, $gz$), $c_j$</th><th class="l">Variant</th></tr><tr class=""><th class="l">Low-degree test</th><th class="l">FRI on $h_0,h_1$ (Prot.&nbsp;2)</th><th class="l">$f$ sent in full, checked at $\mathcal{X}$</th><th class="l">Covered by Lemma&nbsp;2/Rem.&nbsp;3</th></tr><tr class=""><th class="l">DEEP point</th><th class="l">$z\in F\setminus(D\cup H)$ (Thm.&nbsp;7 proof)</th><th class="l">$z\in\mathbb{F}$, rejected only if $z\in H$</th><th class="l">Weaker</th></tr><tr class=""><th class="l">ZK result</th><th class="l">Perfect HVZK (Thms.&nbsp;4, 6–8)</th><th class="l">Statistical HVZK (Thm.&nbsp;1)</th><th class="l">Weaker</th></tr><tr class=""><th class="l">Non-interactive step</th><th class="l">HVZK “sufficient for final non-interactive proof” (Sec.&nbsp;2), not proved there</th><th class="l">Argued (Claim&nbsp;1), unsalted leaves</th><th class="l">Open</th></tr></table>
+<p>[[WIDE-END]]</p>
+<h3>G. Parameters</h3>
+<p>Masking raises the code rate from $1/8$ to $L/|D|$. The query count $s$ is the least value
+with</p>
+<p class="equation">$$\lambda_{\mathrm{conj}}=\min\big(\lfloor s\log_2\frac{|D|}{L}\rfloor,\,128-\log_2|D|\big)-1\ge 83. \qquad\text{(9)}$$</p>
+<p>This is the formula of Winterfell's conjectured-security estimator, which cites
+ethSTARK&nbsp;[19, Eq.&nbsp;(19)], with two changes: the integer $\log_2(\mathrm{blowup})$ is replaced by
+the real $\log_2(|D|/L)$, and the field term $128$ by the stricter $128-\log_2|D|$. The
+non-zero-knowledge modes reach $\min(128,3\cdot28)-1=83$ bits with 28 queries. The masks are $h=s+3$,
+$h_m=2s+3$, and $h_\rho=s+2$, each one coefficient above the points it covers, for the reason given
+in Section&nbsp;VI-D. The composition degree is</p>
+<p class="equation">$$\deg Q'\le 5(n+h-1)+\frac{7}{8}n-(n-1), \qquad\text{(10)}$$</p>
+<p>from the degree-5 Rescue constraints, the period-8 periodic columns, and the transition divisor of
+degree $n-1$. The implementation evaluates constraints on $D$ itself and interpolates with $|D|$
+coefficients, so it requires $\deg Q'&lt;|D|$, as well as $h&lt;n$. Table&nbsp;III lists the
+parameters, recomputed independently from the formulas in the code.</p>
+<p>[[WIDE-START]]</p>
+<p class="caption">TABLE III</p>
+<p class="caption">Zero-knowledge parameters per tree depth $d$ ($n=8(d+1)$, $|D|=8n$). Security:
+conjectured / proven list-decoding / proven unique-decoding bits, estimated as in
+Section&nbsp;VI-B.</p>
+<table class='tab'><tr class=""><th class="r">$d$</th><th class="r">$n$</th><th class="r">$|D|$</th><th class="r">$s$</th><th class="r">$h$</th><th class="r">$h_m$</th><th class="r">$h_\rho$</th><th class="r">$L$</th><th class="r">rate</th><th class="r">$k$</th><th class="r">conj./LDR/UDR</th></tr><tr class=""><th class="r">7</th><th class="r">64</th><th class="r">512</th><th class="r">37</th><th class="r">40</th><th class="r">77</th><th class="r">39</th><th class="r">103</th><th class="r">0.201</th><th class="r">8</th><th class="r">84/41/27</th></tr><tr class=""><th class="r">15</th><th class="r">128</th><th class="r">1,024</th><th class="r">32</th><th class="r">35</th><th class="r">67</th><th class="r">34</th><th class="r">162</th><th class="r">0.158</th><th class="r">7</th><th class="r">84/42/25</th></tr><tr class=""><th class="r">31</th><th class="r">256</th><th class="r">2,048</th><th class="r">30</th><th class="r">33</th><th class="r">63</th><th class="r">32</th><th class="r">288</th><th class="r">0.141</th><th class="r">6</th><th class="r">83/42/24</th></tr><tr class=""><th class="r">63</th><th class="r">512</th><th class="r">4,096</th><th class="r">29</th><th class="r">32</th><th class="r">61</th><th class="r">31</th><th class="r">543</th><th class="r">0.133</th><th class="r">6</th><th class="r">83/42/23</th></tr></table>
+<p>[[WIDE-END]]</p>
+<h3>H. When the shifted column matters</h3>
+<p>Table&nbsp;IV compares the construction with the alternative of&nbsp;[8, eq.&nbsp;(10)]: no
+column $m$, and $h=2(s+1)$. Both use the same security target and chunk length. For each depth the
+least $s$ is found at blowup 8; if the configuration violates $h\le|H|$ or does not fit the
+domain, the blowup is doubled. Two cost proxies are reported. <em>Committed evaluations</em>, $|D|$
+times the number of committed columns, drive LDE, hashing, and (with $|D|$) constraint evaluation.
+<em>Opened field elements</em>, $s$ times the row widths plus $L$, drive proof size apart from
+authentication paths.</p>
+<p>At depth 7 the alternative with $|D|=512$ needs $s=54$, hence $h=110&gt;|H|=64$, which violates the
+bound of&nbsp;[8, eq.&nbsp;(10)]; its quotient degree, 858, also exceeds 512. The observation
+of&nbsp;[8, Sec.&nbsp;5] that $D$ can be kept assumes $h\ll|H|$, which does not hold for traces this
+short. The alternative therefore needs $|D|=1{,}024$, with $s=28$, about $2.1\times$ the committed
+evaluations, and twice the constraint-evaluation points. It opens <em>fewer</em> field elements (625
+vs. 732), so smaller proofs are not an advantage of the shifted column at this depth. At depths
+15–63 both variants fit the same domain. The shifted column saves 13% and 8% of the opened
+elements at depths 15 and 31, and at depth 63 it is slightly worse on committed evaluations. The
+column is therefore useful only in the short-trace regime. These figures are analytical; the
+alternative was not implemented. The alternative also omits the spare coefficient our masks carry,
+which slightly favours it.</p>
+<p>[[WIDE-START]]</p>
+<p class="caption">TABLE IV</p>
+<p class="caption">Analytical comparison with doubled trace masks ($h=2(s+1)$, eq.&nbsp;(10) of&nbsp;[8]) at the
+same 83-bit conjectured target. Not measured: the doubled-mask variant is not implemented. At
+depth 7 the doubled variant is infeasible at $|D|=512$ ($s=54$, $h=110&gt;|H|$).</p>
+<table class='tab'><tr class=""><th class="r">$d$</th><th class="l">Masking</th><th class="r">$|D|$</th><th class="r">$s$</th><th class="r">$h$</th><th class="r">$L$</th><th class="r">$\deg Q$</th><th class="r">Committed evals</th><th class="r">Opened elems</th></tr><tr class=""><th class="r">7</th><th class="l">shifted column (ours)</th><th class="r">512</th><th class="r">37</th><th class="r">40</th><th class="r">103</th><th class="r">508</th><th class="r">8,704</th><th class="r">732</th></tr><tr class=""><th class="r"></th><th class="l">doubled masks</th><th class="r">1,024</th><th class="r">28</th><th class="r">58</th><th class="r">121</th><th class="r">598</th><th class="r">18,432</th><th class="r">625</th></tr><tr class=""><th class="r">15</th><th class="l">shifted column (ours)</th><th class="r">1,024</th><th class="r">32</th><th class="r">35</th><th class="r">162</th><th class="r">795</th><th class="r">16,384</th><th class="r">674</th></tr><tr class=""><th class="r"></th><th class="l">doubled masks</th><th class="r">1,024</th><th class="r">36</th><th class="r">74</th><th class="r">201</th><th class="r">990</th><th class="r">16,384</th><th class="r">777</th></tr><tr class=""><th class="r">31</th><th class="l">shifted column (ours)</th><th class="r">2,048</th><th class="r">30</th><th class="r">33</th><th class="r">288</th><th class="r">1,409</th><th class="r">30,720</th><th class="r">738</th></tr><tr class=""><th class="r"></th><th class="l">doubled masks</th><th class="r">2,048</th><th class="r">32</th><th class="r">66</th><th class="r">321</th><th class="r">1,574</th><th class="r">30,720</th><th class="r">801</th></tr><tr class=""><th class="r">63</th><th class="l">shifted column (ours)</th><th class="r">4,096</th><th class="r">29</th><th class="r">32</th><th class="r">543</th><th class="r">2,652</th><th class="r">61,440</th><th class="r">978</th></tr><tr class=""><th class="r"></th><th class="l">doubled masks</th><th class="r">4,096</th><th class="r">30</th><th class="r">62</th><th class="r">573</th><th class="r">2,802</th><th class="r">57,344</th><th class="r">993</th></tr></table>
+<p>[[WIDE-END]]</p>
+<h2>VI. SECURITY ANALYSIS</h2>
+<h3>A. Completeness</h3>
+<p>For an honest witness, $\mathcal{Q}$ is a polynomial, $Q'$ and the chunks recompose exactly,&nbsp;(7)
+holds, and $f=R+B$ satisfies&nbsp;(8) at every point of $D$. Valid proofs verify at depths 7,
+15, 31, and 63 (test <code>valid_proofs_verify_at_every_supported_depth</code>).</p>
+<h3>B. Soundness</h3>
+<p>We argue soundness structurally and estimate its level. We do not prove a soundness bound for this
+protocol;&nbsp;[8] does not analyse soundness either. The argument has five parts.</p>
+<ol><li>$\tilde{T}_i$ equals the trace on $H$, so the AIR is enforced as in the unmasked protocol.</li><li>$m(gX)$ is a polynomial committed with the trace before the constraint coefficients, so it
+cannot turn the non-polynomial rational function $\mathcal{Q}$ of an unsatisfying trace into a polynomial.</li><li>$R$ is committed before the batching weights, so $f$ tests an affine combination of committed
+functions, the setting of proximity gaps for affine spaces&nbsp;[14].</li><li>One weight per trace column, shared by its $z$ and $gz$ terms, loses nothing. The function
+$U(X)=\frac{T(X)-v_1}{X-z}+\frac{T(X)-v_2}{X-gz}$ has numerator
+$T(X)(2X-z-gz)-v_1(X-gz)-v_2(X-z)$ over $(X-z)(X-gz)$. The numerator vanishes at $z$ iff $v_1=T(z)$,
+and at $gz$ iff $v_2=T(gz)$, since $z\neq gz$. So $U$ is a polynomial iff both claims are correct.</li><li>With no folding rounds, the low-degree test compares an explicit polynomial of fixed length
+$L$ with the committed combination at $s$ random points. A combination that is $\delta$-far from
+every polynomial of degree below $L$ passes with probability at most $(1-\delta)^s$.</li></ol>
+<p><em>Estimates.</em> The conjectured level&nbsp;(9) rests on the ethSTARK conjecture,
+extrapolated to this protocol's rate and test. The proven levels use Winterfell's implementation of
+the round-by-round soundness theorems of&nbsp;[26] for DEEP-ALI with FRI, with the masked degree
+bound $L$ in place of $n$ and no folding-round terms. Table&nbsp;III gives 84 conjectured,
+41 list-decoding, and 27 unique-decoding bits at depth 7. The non-zero-knowledge modes give 83, 41,
+and 23 bits. That those theorems apply to the modified protocol is <em>argued, not proved</em>.
+<em>These levels are not adequate for production.</em> A 41-bit round-by-round bound gives no
+meaningful non-interactive guarantee against an adversary with $2^{40}$ hash evaluations. Even the
+conjectured level is below the 100+ bits common in recent systems&nbsp;[26], and&nbsp;[21]
+documents large gaps between conjectured and provable non-interactive security.
+Table&nbsp;V shows, analytically, what higher targets would require. A 100-bit conjectured
+target needs blowup 16 at depth 7, because with blowup 8 the quotient no longer fits $D$. A 128-bit
+target is unreachable with this field and formula, because the field term caps the estimate at 118
+bits; an extension field would be needed.</p>
+<p>[[WIDE-START]]</p>
+<p class="caption">TABLE V</p>
+<p class="caption">Analytical security sensitivity of the implemented parameterization (not implemented for
+targets above 83). “Fits”: $\deg Q'&lt;|D|$ and $h&lt;n$.</p>
+<table class='tab'><tr class=""><th class="r">$d$</th><th class="r">Target</th><th class="r">Blowup</th><th class="r">$s$</th><th class="r">$h$</th><th class="r">$L$</th><th class="r">$\deg Q$</th><th class="r">conj./LDR/UDR</th><th class="l">Fits $|D|$, $h&lt;n$</th></tr><tr class=""><th class="r">7</th><th class="r">83</th><th class="r">8</th><th class="r">37</th><th class="r">40</th><th class="r">103</th><th class="r">508</th><th class="r">84/41/27</th><th class="l">yes</th></tr><tr class=""><th class="r"></th><th class="r">83</th><th class="r">16</th><th class="r">24</th><th class="r">27</th><th class="r">90</th><th class="r">443</th><th class="r">83/41/21</th><th class="l">yes</th></tr><tr class=""><th class="r"></th><th class="r">100</th><th class="r">8</th><th class="r">47</th><th class="r">50</th><th class="r">113</th><th class="r">558</th><th class="r">101/50/33</th><th class="l">no</th></tr><tr class=""><th class="r"></th><th class="r">100</th><th class="r">16</th><th class="r">30</th><th class="r">33</th><th class="r">96</th><th class="r">473</th><th class="r">101/50/26</th><th class="l">yes</th></tr><tr class=""><th class="r">15</th><th class="r">83</th><th class="r">8</th><th class="r">32</th><th class="r">35</th><th class="r">162</th><th class="r">795</th><th class="r">84/42/25</th><th class="l">yes</th></tr><tr class=""><th class="r"></th><th class="r">83</th><th class="r">16</th><th class="r">23</th><th class="r">26</th><th class="r">153</th><th class="r">750</th><th class="r">85/42/20</th><th class="l">yes</th></tr><tr class=""><th class="r"></th><th class="r">100</th><th class="r">8</th><th class="r">39</th><th class="r">42</th><th class="r">169</th><th class="r">830</th><th class="r">100/50/30</th><th class="l">yes</th></tr><tr class=""><th class="r"></th><th class="r">100</th><th class="r">16</th><th class="r">28</th><th class="r">31</th><th class="r">158</th><th class="r">775</th><th class="r">102/51/24</th><th class="l">yes</th></tr><tr class=""><th class="r">31</th><th class="r">83</th><th class="r">8</th><th class="r">30</th><th class="r">33</th><th class="r">288</th><th class="r">1,409</th><th class="r">83/42/24</th><th class="l">yes</th></tr><tr class=""><th class="r"></th><th class="r">83</th><th class="r">16</th><th class="r">22</th><th class="r">25</th><th class="r">280</th><th class="r">1,369</th><th class="r">84/42/19</th><th class="l">yes</th></tr><tr class=""><th class="r"></th><th class="r">100</th><th class="r">8</th><th class="r">37</th><th class="r">40</th><th class="r">295</th><th class="r">1,444</th><th class="r">102/51/29</th><th class="l">yes</th></tr><tr class=""><th class="r"></th><th class="r">100</th><th class="r">16</th><th class="r">27</th><th class="r">30</th><th class="r">285</th><th class="r">1,394</th><th class="r">102/51/24</th><th class="l">yes</th></tr><tr class=""><th class="r">63</th><th class="r">83</th><th class="r">8</th><th class="r">29</th><th class="r">32</th><th class="r">543</th><th class="r">2,652</th><th class="r">83/42/23</th><th class="l">yes</th></tr><tr class=""><th class="r"></th><th class="r">83</th><th class="r">16</th><th class="r">22</th><th class="r">25</th><th class="r">536</th><th class="r">2,617</th><th class="r">85/43/19</th><th class="l">yes</th></tr><tr class=""><th class="r"></th><th class="r">100</th><th class="r">8</th><th class="r">35</th><th class="r">38</th><th class="r">549</th><th class="r">2,682</th><th class="r">100/50/28</th><th class="l">yes</th></tr><tr class=""><th class="r"></th><th class="r">100</th><th class="r">16</th><th class="r">26</th><th class="r">29</th><th class="r">540</th><th class="r">2,637</th><th class="r">101/50/23</th><th class="l">yes</th></tr></table>
+<p>[[WIDE-END]]</p>
+<h3>C. Honest-verifier zero knowledge</h3>
+<p>Let $\mathcal{X}$ be the set of distinct queried points. Define the bad event $E$: $z\in H\cup g^{-1}H$,
+$z\in D$, or $gz\in\mathcal{X}$. A union bound gives</p>
+<p class="equation">$$\Pr[E]\le\frac{|D|+2n+2s+2}{p}&lt;2^{-115} \qquad\text{(11)}$$</p>
+<p>for all supported depths. Outside $E$, the points $\mathcal{X}\cup\{z,gz\}$ are distinct and lie outside $H$,
+and $g\mathcal{X}\cap\{z,gz\}=\emptyset$ (since $gD=D$). Excluding $z\in D$ in the protocol, as&nbsp;[8]
+does, would remove most of this term. We have not made that change.</p>
+<div><p><strong>Definition  (Honest-verifier statistical ZK):</strong> <em>An IOP for $\mathcal{R}$ is honest-verifier $\epsilon$-statistical zero knowledge if there is an
+efficient simulator $\mathcal{S}$ such that, for every $(x,w)\in\mathcal{R}$, the view of the honest
+verifier (its coins, the prover's non-oracle messages, and the answers to its oracle queries) is
+within statistical distance $\epsilon$ of $\mathcal{S}(x)$.</em></p></div>
+<p>Lemmas&nbsp;1, 3, and&nbsp;4 are the analogues, for $e=1$ and our
+indexing, of&nbsp;[8, Lemma 1], [8, Lemma 4], and&nbsp;[8, Lemma 2].
+Lemma&nbsp;2 has no counterpart in&nbsp;[8].</p>
+<div class='thm'><p><strong>Lemma 1 (Trace values):</strong> <em>
+Fix $T_i$ and any set $P$ of at most $h$ distinct points outside $H$. If $r_i$ is uniform with
+$\deg r_i&lt;h$, then $(\tilde{T}_i(p))_{p\in P}$ is uniform on $\mathbb{F}^{|P|}$ and independent of $T_i$.</em></p></div>
+<div class="proof"><p><em>Proof:</em> Evaluation at $|P|\le h$ distinct points is a surjective linear map on polynomials of degree below
+$h$, so $(r_i(p))_p$ is uniform. Since $Z_H(p)\neq0$ for $p\notin H$, the map
+$r_i(p)\mapsto T_i(p)+Z_H(p)r_i(p)$ is a bijection of $\mathbb{F}$ for each $p$. <span class="qed">∎</span></p></div>
+<p>The verifier sees $\tilde{T}_i$ at $P_T=\mathcal{X}\cup\{z,gz\}$, which has at most $s+2\le h-1$ points.</p>
+<div class='thm'><p><strong>Lemma 2 (Shift pads):</strong> <em>
+Let $P_m=\mathcal{X}\cup\{z,gz\}\cup(g\mathcal{X}\setminus\mathcal{X})$, so $|P_m|\le 2s+2\le h_m-1$. Then $(m(p))_{p\in P_m}$
+is uniform and independent of the trace masks. Consequently, conditioned on all opened trace
+values, $Q'(x)$ is uniform and independent of the witness for every $x\in\mathcal{X}$ with $gx\notin\mathcal{X}$,
+and $Q'(x)$ is a public function of opened rows when $gx\in\mathcal{X}$.</em></p></div>
+<div class="proof"><p><em>Proof:</em> Uniformity follows as in Lemma&nbsp;1, with $Z_H$ replaced by 1. The points $gx$ for
+distinct $x$ are distinct, so the pads $m(gx)$ with $gx\notin\mathcal{X}$ are distinct coordinates of a
+uniform vector. They are never opened: the opened values of $m$ are at $\mathcal{X}\cup\{z,gz\}$, and outside
+$E$ each $gx$ differs from $z$ and $gz$. Hence $Q'(x)=\mathcal{Q}(x)+m(gx)$ is uniform given everything
+else. If $gx\in\mathcal{X}$, then $\mathcal{Q}(x)$ is&nbsp;(2) evaluated on the opened rows at $x$ and
+$gx$, and $m(gx)$ is opened. <span class="qed">∎</span></p></div>
+<div class='thm'><p><strong>Lemma 3 (Chunks):</strong> <em>
+Fix $Q'$. For $P_\rho=\mathcal{X}\cup\{z\}$, $|P_\rho|\le s+1\le h_\rho-1$, the vectors
+$(\tilde{Q}_0(p),\dots,\tilde{Q}_{k-1}(p))_{p\in P_\rho}$ are independent, and each is uniform on the affine
+hyperplane $\{u:\sum_j p^{jn}u_j=Q'(p)\}$.</em></p></div>
+<div class="proof"><p><em>Proof:</em> For fixed $p$, the map $(\rho_0(p),\dots,\rho_{k-2}(p))\mapsto(\tilde{Q}_0(p),\dots,\tilde{Q}_{k-2}(p))$
+of&nbsp;(5) is triangular with diagonal entries $p^n\neq0$, hence bijective. The values
+$\rho_j(p)$ over $p\in P_\rho$ are uniform and independent, by the argument of
+Lemma&nbsp;1. The last chunk is determined by the telescoping identity. <span class="qed">∎</span></p></div>
+<div class='thm'><p><strong>Lemma 4 (Batched polynomial):</strong> <em>
+If $R$ is uniform with $L$ coefficients and independent of all other prover randomness, then $f=R+B$
+is uniform on polynomials with $L$ coefficients and independent of $B$. The opened values $R(x)$ are
+determined by $f$ and the rest of the view, as $R(x)=f(x)-B(x)$.</em></p></div>
+<div class="proof"><p><em>Proof:</em> Translation by $B$ is a bijection of the coefficient space, and $\deg B&lt;L$. <span class="qed">∎</span></p></div>
+<div class='thm'><p><strong>Theorem 1 (Statistical HVZK of the IOP):</strong> <em>
+For $d\in\{7,15,31,63\}$ and uniform masks, the IOP of Fig.&nbsp;2 is honest-verifier
+$\epsilon$-statistical zero knowledge with $\epsilon=\Pr[E]&lt;2^{-115}$.</em></p></div>
+<div class="proof"><p><em>Proof:</em> The simulator samples the honest verifier's coins $(\alpha,z,a,c,\mathcal{X})$. If $E$ occurs, it outputs
+anything. Otherwise it:</p>
+<ol><li>samples the opened trace and mask rows at $\mathcal{X}$, and the values at $z,gz$, uniformly
+(Lemmas&nbsp;1 and&nbsp;2);</li><li>sets $Q'(x)$ uniform when $gx\notin\mathcal{X}$, and otherwise computes it from the opened rows;</li><li>computes $Q'(z)$ from the claimed frame and $m(gz)$ by&nbsp;(7);</li><li>samples chunk values uniformly on the hyperplanes of Lemma&nbsp;3;</li><li>samples $f$ uniformly and sets $R(x)=f(x)-B(x)$ (Lemma&nbsp;4).</li></ol>
+<p>The masks $r_i$, $m$, $\rho_j$, and $R$ are independent. Conditioning in the order trace and $m$,
+then chunks, then $f$, gives the real view's joint distribution factor by factor, and each factor
+equals the simulator's. No step uses the witness. The simulator differs from that
+of&nbsp;[8, Theorem 7] only in step 2, which replaces uniformity of the shifted trace values,
+and in revealing $f$ instead of running FRI. <span class="qed">∎</span></p></div>
+<p>The IOP-level simulator is implemented (<code>zk/simulator.rs</code>). It takes the challenges as
+input, and outputs the opened rows, the out-of-domain values, and $f$. It does not produce Merkle
+roots or authentication paths, and does not model the transcript. The test
+<code>simulated_views_pass_the_verifier_without_a_witness</code> checks that its output passes the
+algebraic checks&nbsp;(7) and&nbsp;(8), but it does not test equality of distributions.
+A second test, <code>another_holders_masks_reproduce_the_same_view</code>, takes a real proof by
+one holder and computes masks for a <em>different</em> holder in the same batch that reproduce the
+same opened values under the same challenges. These tests are evidence, not proof.</p>
+<h3>D. Towards non-interactive zero knowledge</h3>
+<p>The deployed proof $\Pi_{\mathrm{zk}}$ replaces the verifier's coins with a transcript based on
+Blake3&nbsp;[35], and the oracles with Merkle trees whose leaves are the <em>unsalted</em> rows.
+The note&nbsp;[8] states that honest-verifier zero knowledge is sufficient for the final
+non-interactive proof, relying on the construction of&nbsp;[23]; it does not prove that step.
+For our protocol, two further steps are needed. We argue them, but we do not prove them.</p>
+<div class='thm'><p><strong>Claim 1 (NIZK in the ROM, informal):</strong> <em>
+Modelling Blake3 as a random oracle, $\Pi_{\mathrm{zk}}$ is statistical zero knowledge against
+adversaries making $q$ oracle queries, with advantage $\epsilon+O(q\,|D|\,2^{-128})$.</em></p></div>
+<p><em>Argument and gaps.</em></p>
+<ol><li><em>Leaf hiding without salts.</em> Each mask keeps one degree of freedom beyond its covered
+points, so every unopened row of either tree has at least 128 bits of min-entropy conditioned on
+the view, even for an adversary who knows the witness. In the trace tree each of the eight columns
+contributes an independent free coefficient. In the composition tree the chunk masks contribute,
+while $R$ is fixed by $f$ and $B$. An adversary queries the oracle on an unopened row with
+probability at most about $|D|\,2^{-128}$ per query, so sibling digests can be simulated by uniform
+strings. The standard compilation instead makes the commitments hiding, for example by salting the
+leaves. A formal treatment of rows that are correlated across positions and trees is missing.</li><li><em>Oracle programming.</em> The simulator chooses the challenges and programs the oracle at the
+transcript states. These include Merkle roots of high min-entropy, so a prior query is unlikely.
+The argument for Winterfell's counter-based coin is not written out.</li></ol>
+<p>With truly uniform masks the target bound is statistical. The implementation draws masks from
+ChaCha20, seeded once per proof from the operating system, so against real adversaries zero
+knowledge is computational. Fresh randomness per proof is essential: reusing masks breaks zero
+knowledge.</p>
+<h3>E. Commitments, leaves, and credential guessing</h3>
+<p>Fresh masks protect the proof transcript. They do not protect the <em>credential tree</em>, whose
+leaves $\mathrm{Rescue}(v_0,v_1,0,0)$ are unsalted. The public root, and the sibling hashes that
+each holder receives with its path, allow offline testing of guessed credentials. This is
+infeasible here, because the issuer samples 128 bits of entropy per credential. Real credentials
+with structured, low-entropy contents (identifiers, names, grades) would need a random blinding
+element in the leaf. That requires changing the leaf assertion of the AIR, which we have not done.
+In the non-zero-knowledge modes any verifier can test a guessed credential directly against a
+proof.</p>
+<h3>F. What is and is not claimed</h3>
+<p>Table&nbsp;VI summarizes the status of each property.</p>
+<p class="caption">TABLE VI</p>
+<p class="caption">Status of security properties of $\Pi_{\mathrm{zk}}$.</p>
+<table class='tab'><tr class=""><th class="l">Property</th><th class="l">Status</th></tr><tr class=""><th class="l">HVZK of the IOP</th><th class="l">Proved, statistical (Theorem&nbsp;1)</th></tr><tr class=""><th class="l">Perfect HVZK</th><th class="l">Not achieved ($z\in D$ not excluded)</th></tr><tr class=""><th class="l">NIZK in the ROM</th><th class="l">Argued (Claim&nbsp;1); leaf hiding and programming informal</th></tr><tr class=""><th class="l">Unlinkability</th><th class="l">Follows from NIZK, given fresh masks</th></tr><tr class=""><th class="l">Credential-tree secrecy</th><th class="l">Relies on credential entropy (128 bits here); leaves unsalted</th></tr><tr class=""><th class="l">Soundness</th><th class="l">Structural argument; level estimated, not proved</th></tr><tr class=""><th class="l">Security level</th><th class="l">84 conj. / 41 proven bits (depth 7); not production-grade</th></tr><tr class=""><th class="l">Replay resistance</th><th class="l">Only with a session identifier</th></tr><tr class=""><th class="l">Side channels</th><th class="l">Out of scope</th></tr></table>
+<h2>VII. IMPLEMENTATION</h2>
+<p><em>Library integration.</em> Winterfell's <code>Prover::generate_proof</code> has no extension point
+for extra committed polynomials, masked batching, or omitting the composition opening at $gz$. The
+zero-knowledge protocol therefore reuses Winterfell's public crates (field arithmetic, FFT, Merkle
+trees, random coin, and the <code>Air</code> trait) and implements its own prover, verifier, constraint
+evaluator, and proof format. Winterfell's default constraint evaluator checks degrees in debug
+builds that a masked trace deliberately violates. The non-zero-knowledge modes are untouched; a
+test checks that the compact-storage prover's output stays byte-identical to Winterfell's.</p>
+<p><em>Shared optimizations.</em> Three measured optimizations are shared by all modes, or by the
+optimized and zero-knowledge modes. (a) Exact Rescue arithmetic: the MDS matrix-vector product
+accumulates 256-bit products and reduces once per row, and the inverse S-box uses an addition chain
+that exploits the repeating pattern of $\alpha^{-1}\bmod(p-1)$. (b) Compact commitment storage:
+Merkle levels near the leaves are hashed but not stored, and are recomputed for queried rows only;
+rows are stored at exact width. (c) In the optimized non-zero-knowledge mode, the DEEP polynomial
+(of degree at most 254 up to depth 31) is sent as FRI's remainder, which removes the folding layer.</p>
+<p><em>Proof format and hardening.</em> The zero-knowledge proof has a fixed, canonical layout. Every
+length is checked before allocation, and a decoded proof must re-encode to the same bytes. The test
+<code>every_corrupted_byte_is_rejected_without_a_crash</code> flips every byte. While building the
+non-zero-knowledge modes we found and fixed integration flaws that apply to any application of a
+STARK library: a verifier that accepted the parameters declared by the proof (a 2-query proof
+verified), unenforced tree depth, an unconstrained leaf, non-canonical field encodings, and hostile
+length prefixes that made the decoder abort the process. A sweep over 139,761 corrupted proofs in
+three modes accepts none and aborts none.</p>
+<p><em>Ethereum.</em> <code>CredentialRegistry</code> (Solidity <code>^0.8.24</code>) stores the root as
+<code>bytes32</code>, encoding the two 128-bit limbs canonically. Values at or above $p$ are rejected
+on both sides. An end-to-end script deploys the contract on a local Hardhat chain, publishes and
+fetches the root, verifies proofs of all modes against the fetched root, and checks the
+rejections: wrong root, swapped limbs, wrong depth, wrong mode, a corrupted proof, a tampered
+witness, a replayed session, and an old proof after root rotation. All checks pass.</p>
+<h2>VIII. EXPERIMENTAL METHODOLOGY</h2>
+<p><em>Platform.</em> Intel Core i5-8250U (1.6&thinsp;GHz), WSL2 kernel 6.18.54, rustc 1.97.1, release builds
+with fat LTO and one codegen unit, Winterfell 0.13.1, one pinned core (core 7 of 8). All numbers
+below come from run <code>20261109T175338Z</code> unless stated otherwise.</p>
+<p><em>Configurations.</em> <em>Original</em>: the pre-optimization implementation, rebuilt from the
+project archive with only its measurement entry point replaced, so that it is measured under
+identical definitions (Winterfell, FRI folding 8, remainder degree 31, 28 queries, blowup 8).
+<em>Optimized</em>: the non-zero-knowledge mode with the optimizations of Section&nbsp;VII (28
+queries, blowup 8). <em>ZK</em>: $\Pi_{\mathrm{zk}}$ with the parameters of Table&nbsp;III
+(37 queries at depth 7, blowup 8). None uses grinding or a field extension.</p>
+<p><em>Metrics.</em> <em>Proving only</em>: the median of 30 warm <code>prove</code> calls in a process,
+excluding trace construction. <em>Trace build + proving</em>: the warm median trace-construction time
+plus proving only. <em>Verification</em>: the median of 100 timed calls after 10 warm-ups, with the
+proof copy made outside the timer. <em>Proof size</em>: serialized bytes. <em>Peak heap</em>: peak live
+bytes through the global allocator during the first proof, from an instrumented build.
+<em>Peak RSS</em>: <code>VmHWM</code> right after the first proof.</p>
+<p><em>Design.</em> In the main experiment each configuration runs in 15 fresh processes, in an order that
+rotates every run and reverses on odd runs. Verification and proof size depend on the witness
+through the Fiat–Shamir query positions, and for zero knowledge also on the fresh masks, so they
+are measured over 30 different depth-7 witnesses. The scaling experiment uses 5 processes and one
+witness per depth. Depths 31 and 63 use generated paths, since such trees cannot be materialized.</p>
+<p><em>Statistics.</em> For each pair of configurations we report the median of the paired differences,
+as a percentage of the control median, with a 95% percentile-bootstrap interval&nbsp;[36]
+(10,000 resamples, fixed seed). A difference is called established only when the interval excludes
+zero. Exact two-sided sign tests are recorded with the data. Examples: $p&lt;10^{-3}$ for the
+zero-knowledge proving overheads (15 pairs, all in one direction); $p=0.035$ for the optimized vs. original end-to-end difference; $p&lt;2\cdot10^{-9}$ for the 30-witness comparisons. Allocator heap is
+measured in 3 runs per configuration. It is identical across runs for the non-zero-knowledge modes,
+and varies by 1–2% in zero-knowledge mode, where the query positions change from proof to proof.</p>
+<h2>IX. RESULTS</h2>
+<h3>A. Cost at depth 7</h3>
+<p>Table&nbsp;VII gives the medians and Table&nbsp;VIII the paired differences.
+Fig.&nbsp;3 normalizes each metric to the original implementation.</p>
+<p class="caption">TABLE VII</p>
+<p class="caption">Medians at depth 7 (128 credentials).</p>
+<table class='tab'><tr class=""><th class="l">Metric (unit)</th><th class="r">Original</th><th class="r">Optimized</th><th class="r">ZK</th></tr><tr class=""><th class="l">Trace build (µs)</th><th class="r">810.7</th><th class="r">569.1</th><th class="r">567.4</th></tr><tr class=""><th class="l">Proving only (µs)</th><th class="r">1,875.4</th><th class="r">1,675.0</th><th class="r">2,061.3</th></tr><tr class=""><th class="l">Trace build + proving (µs)</th><th class="r">2,686.0</th><th class="r">2,244.3</th><th class="r">2,628.8</th></tr><tr class=""><th class="l">Verification (30 witnesses) (µs)</th><th class="r">214.7</th><th class="r">122.7</th><th class="r">158.8</th></tr><tr class=""><th class="l">Proof size (30 witnesses) (B)</th><th class="r">15,799</th><th class="r">12,824</th><th class="r">19,045</th></tr><tr class=""><th class="l">Peak proving heap (B)</th><th class="r">235,519</th><th class="r">150,770</th><th class="r">214,083</th></tr><tr class=""><th class="l">Peak RSS after proving (B)</th><th class="r">3,665,920</th><th class="r">3,452,928</th><th class="r">3,801,088</th></tr><tr class=""><th class="l">Security, conj./LDR/UDR (bits)</th><th class="r">83/41/23</th><th class="r">83/41/23</th><th class="r">84/41/27</th></tr></table>
+<p>[[WIDE-START]]</p>
+<p class="caption">TABLE VIII</p>
+<p class="caption">Median paired differences at depth 7, with 95% bootstrap intervals. $^{\dagger}$: the interval
+contains zero (not established). Heap: 3 runs per configuration, so the medians are reported
+without intervals.</p>
+<table class='tab'><tr class=""><th class="l">Metric</th><th class="r">Optimized vs. original</th><th class="r">ZK vs. optimized</th><th class="r">ZK vs. original</th></tr><tr class=""><th class="l">Trace build</th><th class="r">-29.5% [-32.1, -20.6]</th><th class="r">-0.0% [-0.7, +2.4]$^{\dagger}$</th><th class="r">-29.9% [-31.2, -24.4]</th></tr><tr class=""><th class="l">Proving only</th><th class="r">-10.8% [-12.8, +5.1]$^{\dagger}$</th><th class="r">+22.0% [+21.0, +28.0]</th><th class="r">+9.9% [+7.4, +27.0]</th></tr><tr class=""><th class="l">Trace build + proving</th><th class="r">-16.6% [-18.6, -2.6]</th><th class="r">+16.4% [+15.5, +22.4]</th><th class="r">-2.1% [-4.5, +9.1]$^{\dagger}$</th></tr><tr class=""><th class="l">Verification (30 witnesses)</th><th class="r">-43.9% [-45.3, -40.2]</th><th class="r">+28.6% [+27.2, +30.5]</th><th class="r">-25.1% [-29.5, -23.1]</th></tr><tr class=""><th class="l">Proof size (30 witnesses)</th><th class="r">-18.2% [-19.7, -16.9]</th><th class="r">+48.2% [+45.3, +51.2]</th><th class="r">+19.7% [+18.0, +23.6]</th></tr><tr class=""><th class="l">Peak proving heap</th><th class="r">-36.0%</th><th class="r">+42.0%</th><th class="r">-9.1%</th></tr><tr class=""><th class="l">Peak RSS after proving</th><th class="r">-6.4% [-6.8, -5.4]</th><th class="r">+9.7% [+8.1, +10.7]</th><th class="r">+3.4% [+0.8, +4.5]</th></tr></table>
+<p>[[WIDE-END]]</p>
+<p>[[WIDE-START]]</p>
+<p><img src="figures/fig_depth7_relative.png" alt="Figure 3"></p>
+<p class="caption">Fig. 3. Medians at depth 7, relative to the original implementation (dashed line = 1). Values are
+in Table&nbsp;VII.</p>
+<p>[[WIDE-END]]</p>
+<p><em>Cost of zero knowledge.</em> Against the optimized prover, zero knowledge adds
+$+16.4\%$ [$+15.5$, $+22.4$] to trace build plus proving (2.24&thinsp;ms to 2.63&thinsp;ms), $+22.0\%$ to proving
+alone, $+28.6\%$ to verification (122.7 to 158.8&thinsp;µs), $+48.2\%$ to proof size (12,824 to
+19,045 bytes), and $+42.0\%$ to peak heap. Trace construction is unchanged (0.0%, not
+established). The causes are 37 instead of 28 queries; one extra trace column and the batching
+mask; three more quotient chunks (8 vs. 5 composition columns); and mask generation. For context,
+the practical estimate of&nbsp;[8, Sec.&nbsp;5] for the extra FFT arithmetic per witness column is
+about $1+1/\log_2|H|$ when $d|H|&lt;|D|$, which is our regime: about $+17\%$ at $|H|=64$. Our measured
+overheads also include the query and column changes, so they are not a test of that estimate.</p>
+<p><em>Against the original.</em> The zero-knowledge prover is not slower end to end than the original
+non-zero-knowledge implementation ($-2.1\%$, interval $[-4.5, +9.1]$). It verifies $25.1\%$ faster
+and uses $9.1\%$ less heap, at a $19.7\%$ larger proof. Zero knowledge therefore costs roughly what
+the optimizations of Section&nbsp;VII saved. Those savings are established for trace
+construction ($-29.5\%$), end-to-end proving ($-16.6\%$), verification ($-43.9\%$), proof size
+($-18.2\%$), and heap ($-36.0\%$). Proving alone ($-10.8\%$, $[-12.8, +5.1]$) is <em>not</em>
+established in this run. An earlier dedicated optimization run (<code>20261109T134412Z</code>)
+measured $-14.0\%$ end-to-end and $-7.8\%$ proving-only, both established.</p>
+<h3>B. Where the time goes</h3>
+<p>Table&nbsp;IX profiles a warm proof. Constraint evaluation dominates both modes. In
+zero-knowledge mode it costs 22% more, because the protocol uses its own constraint evaluator over
+the masked columns. The composition commitment grows with the extra chunks and the mask $R$. About
+268&thinsp;µs (13%) of a zero-knowledge proof is not attributed to an instrumented span: mask
+sampling, quotient interpolation, out-of-domain evaluation, and computing $f$.</p>
+<p class="caption">TABLE IX</p>
+<p class="caption">Proving-time profile, mean per warm proof over 200 proofs (stage-instrumented build), in
+µs. Stage boundaries differ slightly between the Winterfell prover and $\Pi_{\mathrm{zk}}$.</p>
+<table class='tab'><tr class=""><th class="l">Stage (µs)</th><th class="r">Opt., $d{=}7$</th><th class="r">ZK, $d{=}7$</th><th class="r">Opt., $d{=}31$</th><th class="r">ZK, $d{=}31$</th></tr><tr class=""><th class="l">Constraint evaluation</th><th class="r">753.8</th><th class="r">922.6</th><th class="r">3,022.7</th><th class="r">3,292.1</th></tr><tr class=""><th class="l">Trace LDE + commitment</th><th class="r">315.5</th><th class="r">376.1</th><th class="r">1,656.8</th><th class="r">1,710.4</th></tr><tr class=""><th class="l">Composition LDE + commitment</th><th class="r">299.9</th><th class="r">441.9</th><th class="r">1,382.1</th><th class="r">1,592.9</th></tr><tr class=""><th class="l">DEEP + low-degree test</th><th class="r">127.1</th><th class="r">—</th><th class="r">532.6</th><th class="r">—</th></tr><tr class=""><th class="l">Queries, proof object, domain</th><th class="r">71.4</th><th class="r">2.0</th><th class="r">107.5</th><th class="r">2.3</th></tr><tr class=""><th class="l">Unattributed (masks, batching, interpolation, setup)</th><th class="r">74.5</th><th class="r">268.2</th><th class="r">129.7</th><th class="r">688.1</th></tr><tr class=""><th class="l">Total <code>prove</code> (mean)</th><th class="r">1,642.1</th><th class="r">2,010.8</th><th class="r">6,831.5</th><th class="r">7,285.8</th></tr></table>
+<h3>C. Scaling with tree depth</h3>
+<p>Fig.&nbsp;4 and Table&nbsp;X show depths 3 to 63. Depth 3 is unsupported in
+zero-knowledge mode. Proving time grows linearly with the trace length $n=8(d+1)$. Proof size grows
+slowly in the non-zero-knowledge modes and linearly in zero-knowledge mode, because $f$ has
+$L=n+s+2$ coefficients. The masks have nearly constant size while $n$ grows, so the <em>relative</em>
+overhead of zero knowledge falls (Fig.&nbsp;5):</p>
+<ul><li>end to end: $+17.4\%$, $+9.2\%$, $+5.4\%$, and $+1.7\%$ at depths 7, 15, 31, and 63;</li><li>proof size: $+50.8\%$, $+25.6\%$, $+12.9\%$, and $+5.9\%$;</li><li>verification: $+32.2\%$, $+7.6\%$, $+2.0\%$, and $+26.4\%$.</li></ul>
+<p>The rise in verification at depth 63 coincides with the optimized mode's single FRI layer at that
+depth, and comes from a single witness; it should not be over-interpreted.</p>
+<p>[[WIDE-START]]</p>
+<p><img src="figures/fig_scaling.png" alt="Figure 4"></p>
+<p class="caption">Fig. 4. Scaling with tree depth (medians of 5 processes, one witness per depth). Zero knowledge
+requires $d\ge7$.</p>
+<p>[[WIDE-END]]</p>
+<p><img src="figures/fig_zk_overhead.png" alt="Figure 5"></p>
+<p class="caption">Fig. 5. Relative overhead of zero knowledge over the optimized mode, by depth (from
+Table&nbsp;X).</p>
+<p class="caption">TABLE X</p>
+<p class="caption">Scaling (medians of 5 processes, one witness per depth).</p>
+<table class='tab'><tr class=""><th class="r">$d$</th><th class="l">Mode</th><th class="r">Trace+prove (ms)</th><th class="r">Verify (µs)</th><th class="r">Proof (B)</th><th class="r">RSS (KiB)</th></tr><tr class=""><th class="r">3</th><th class="l">Original baseline</th><th class="r">1.398</th><th class="r">108.8</th><th class="r">11,225</th><th class="r">3,472</th></tr><tr class=""><th class="r"></th><th class="l">Optimized</th><th class="r">1.155</th><th class="r">99.7</th><th class="r">10,323</th><th class="r">3,280</th></tr><tr class=""><th class="r"></th><th class="l">Optimized ZK</th><th colspan="4" class="c">not supported (masks exceed the trace)</th></tr><tr class=""><th class="r">7</th><th class="l">Original baseline</th><th class="r">2.711</th><th class="r">216.3</th><th class="r">15,542</th><th class="r">3,580</th></tr><tr class=""><th class="r"></th><th class="l">Optimized</th><th class="r">2.242</th><th class="r">121.4</th><th class="r">12,693</th><th class="r">3,320</th></tr><tr class=""><th class="r"></th><th class="l">Optimized ZK</th><th class="r">2.633</th><th class="r">160.6</th><th class="r">19,141</th><th class="r">3,700</th></tr><tr class=""><th class="r">15</th><th class="l">Original baseline</th><th class="r">5.338</th><th class="r">242.3</th><th class="r">19,133</th><th class="r">3,620</th></tr><tr class=""><th class="r"></th><th class="l">Optimized</th><th class="r">4.412</th><th class="r">158.7</th><th class="r">15,769</th><th class="r">3,520</th></tr><tr class=""><th class="r"></th><th class="l">Optimized ZK</th><th class="r">4.817</th><th class="r">170.8</th><th class="r">19,805</th><th class="r">3,728</th></tr><tr class=""><th class="r">31</th><th class="l">Original baseline</th><th class="r">10.975</th><th class="r">267.8</th><th class="r">20,475</th><th class="r">4,180</th></tr><tr class=""><th class="r"></th><th class="l">Optimized</th><th class="r">8.860</th><th class="r">215.1</th><th class="r">19,739</th><th class="r">3,596</th></tr><tr class=""><th class="r"></th><th class="l">Optimized ZK</th><th class="r">9.342</th><th class="r">219.4</th><th class="r">22,283</th><th class="r">4,100</th></tr><tr class=""><th class="r">63</th><th class="l">Original baseline</th><th class="r">21.369</th><th class="r">383.8</th><th class="r">27,389</th><th class="r">5,052</th></tr><tr class=""><th class="r"></th><th class="l">Optimized</th><th class="r">18.650</th><th class="r">255.5</th><th class="r">26,113</th><th class="r">4,368</th></tr><tr class=""><th class="r"></th><th class="l">Optimized ZK</th><th class="r">18.973</th><th class="r">322.9</th><th class="r">27,655</th><th class="r">4,744</th></tr></table>
+<h3>D. Privacy and soundness checks</h3>
+<p>Run against $\Pi_{\mathrm{zk}}$, the identification attack of Section&nbsp;IV
+(<code>verifier_who_knows_the_batch_cannot_match_openings_to_a_holder</code>) finds no
+candidate. Repeated proofs share no opened value (<code>repeated_proofs_use_fresh_masks_everywhere</code>).
+Wrong roots, a wrong credential, a tampered witness, another depth, another session, and an altered
+$f$ are all rejected. All 56 tests of the workspace and 7 contract tests pass. These tests support
+the analysis of Section&nbsp;VI; they do not replace it.</p>
+<h3>E. On-chain cost</h3>
+<p>Publishing a root is one storage write and one event. The recorded end-to-end run used 45,708 gas
+for the first publication on a local Hardhat network, a single observation rather than a benchmark.
+Verification costs no gas, because it is off-chain.</p>
+<h3>F. Context: related systems</h3>
+<p>Table&nbsp;XI contrasts the design with related systems. We list only attributes stated
+in the cited works' abstracts or our own measurements. The statements, hashes, fields, security
+levels, and hardware differ, so no performance ranking is implied.</p>
+<p>[[WIDE-START]]</p>
+<p class="caption">TABLE XI</p>
+<p class="caption">Qualitative context (not a ranking). Entries for other systems are restricted to what their
+abstracts state.</p>
+<table class='tab'><tr class=""><th class="l"></th><th class="l">This work ($\Pi_{\mathrm{zk}}$)</th><th class="l">Ligerolight&nbsp;[11]</th><th class="l">Atapoor et al.&nbsp;[26]</th></tr><tr class=""><th class="l">Statement</th><th class="l">Rescue Merkle membership, depths 7–63</th><th class="l">Merkle authentication path (abstract: tree with 32 leaves)</th><th class="l">Preimage of RPO (signature)</th></tr><tr class=""><th class="l">Proof system</th><th class="l">AIR STARK, DEEP, no folding</th><th class="l">IOP with batch zk inner-product argument</th><th class="l">DEEP-ALI STARK with BCS</th></tr><tr class=""><th class="l">Setup / ZK</th><th class="l">Transparent / yes</th><th class="l">Transparent / yes</th><th class="l">Transparent / yes</th></tr><tr class=""><th class="l">Security</th><th class="l">84 conjectured, 41 proven (est.)</th><th class="l">not compared</th><th class="l">113 or 122 bits (as reported)</th></tr><tr class=""><th class="l">Proof size</th><th class="l">18.6&thinsp;KiB ($d{=}7$), 21.8&thinsp;KiB ($d{=}31$)</th><th class="l">about 131&thinsp;KB (as reported)</th><th class="l">not compared</th></tr></table>
+<p>[[WIDE-END]]</p>
+<h2>X. DISCUSSION</h2>
+<p><em>Is zero knowledge affordable here?</em> Yes, for this statement and these parameters. At 128
+credentials a zero-knowledge proof costs about 2.6&thinsp;ms to produce, 0.16&thinsp;ms to verify, and 19&thinsp;KB to
+transmit, on a 2017 laptop core. Its proving overhead falls below 2% at depth 63. Raising security
+to production levels would change these numbers (Table&nbsp;V).</p>
+<p><em>What the comparison with&nbsp;[8] shows.</em> Most of the construction follows&nbsp;[8]
+directly. The trace randomization, canonical split with telescoping masks, and batching mask are the
+note's, and sending $f$ in full is licensed by its decoupling lemma. The departures are: the shifted
+column; the chunk length $n$ instead of $\hat k$; independent batching weights; the spare
+coefficient in every mask; and the weaker exclusion of DEEP points. Only the shifted column changes
+the mask accounting. Its value is confined to short traces, where the assumption $h\ll|H|$
+of&nbsp;[8, Sec.&nbsp;5] fails.</p>
+<p><em>Library integration.</em> Building zero knowledge on a library's public crates avoids a fork. It
+means reimplementing the prover loop and the proof format, and it gives up library features such
+as folding. A library-level extension point for extra committed polynomials and masked batching
+would make zero knowledge available to all applications.</p>
+<p><em>Threats to validity.</em> The measurements come from one laptop CPU under WSL2, on one core.
+Absolute times will differ elsewhere; relative overheads are more portable but untested. Scaling
+uses one witness per depth. RSS at this scale is dominated by the program image, so allocator heap
+is the meaningful memory measure. The original implementation was rebuilt from an archive with only
+its measurement entry point replaced. The doubled-mask comparison and the security sensitivity are
+analytical.</p>
+<h2>XI. LIMITATIONS</h2>
+<ol><li><em>NIZK is not proved.</em> Claim&nbsp;1 rests on an informal entropy argument for
+unsalted leaves and on informal oracle programming. Salted leaves, or a full proof, would close the
+gap.</li><li><em>Soundness is estimated, not proved,</em> for the modified protocol. The security level (84
+conjectured, 41 proven bits) is a research configuration, not production-grade.</li><li><em>Perfect HVZK is not achieved,</em> because DEEP points in $D$ are not excluded.</li><li><em>Not succinct.</em> Sending $f$ in full makes proof size linear in $n$. Folding with the same
+mask $R$ is compatible with&nbsp;[8, Remark 3], but it is not implemented.</li><li><em>The shifted column is an adaptation, not an established novelty,</em> and its benefit is
+analytical and confined to short traces. The doubled-mask alternative is not implemented.</li><li><em>Minimal credential model.</em> There is no holder key, so knowledge of $(v,\text{path})$
+suffices to prove. There are no attributes, no nullifiers against reuse, no revocation finer than a
+batch, and the leaves are unsalted (Section&nbsp;VI).</li><li><em>Minimum depth 7</em> in zero-knowledge mode, and <em>one measurement platform</em>.</li></ol>
+<h2>XII. CONCLUSION AND FUTURE WORK</h2>
+<p>Unmasked STARK membership proofs reveal which credential was used to any verifier that knows the
+batch. The zero-knowledge recipe of&nbsp;[8] can be instantiated on the public crates of an
+unmodified library. With one adaptation for short traces it keeps the evaluation domain unchanged
+at depth 7, and it costs $+16.4\%$ proving time and $+48.2\%$ proof size at 128 credentials, while
+remaining as fast end to end as the original non-zero-knowledge implementation. Future work:</p>
+<ul><li>salted leaves and a complete NIZK proof;</li><li>exclusion of DEEP points in $D$, for perfect HVZK;</li><li>FRI folding, for succinctness;</li><li>higher provable security through more queries, grinding, or an extension field;</li><li>an implemented ablation of the masking alternatives;</li><li>salted credential leaves, holder binding, nullifiers, and attribute predicates;</li><li>evaluation on mobile and browser platforms.</li></ul>
+<h2>Data and Code Availability</h2>
+<p>The implementation, benchmark harness, raw measurements (<code>raw.jsonl</code>), and the script that
+generates every table and figure of this paper from them are in the project repository [URL to be
+added].</p>
+<h2>REFERENCES</h2>
+<p class="ref">[1] J. Groth, “On the Size of Pairing-Based Non-interactive Arguments,” in <em>Advances in Cryptology – EUROCRYPT 2016</em>, ser. Lecture Notes in Computer Science, vol. 9666, pp. 305–326, 2016, doi: 10.1007/978-3-662-49896-5_11.</p>
+<p class="ref">[2] E. Ben-Sasson et al., “Zerocash: Decentralized Anonymous Payments from Bitcoin,” in <em>2014 IEEE Symposium on Security and Privacy</em>, pp. 459–474, 2014, doi: 10.1109/SP.2014.36.</p>
+<p class="ref">[3] M. Rosenberg, J. White, C. Garman, and I. Miers, “zk-creds: Flexible Anonymous Credentials from zkSNARKs and Existing Identity Infrastructure,” in <em>2023 IEEE Symposium on Security and Privacy (SP)</em>, 2023, doi: 10.1109/SP46215.2023.00108.</p>
+<p class="ref">[4] E. Ben-Sasson, I. Bentov, Y. Horesh, and M. Riabzev, “Scalable, Transparent, and Post-Quantum Secure Computational Integrity,” Cryptology ePrint Archive, Paper 2018/046, 2018, Online: <a href="https://eprint.iacr.org/2018/046">https://eprint.iacr.org/2018/046</a>.</p>
+<p class="ref">[5] E. Ben-Sasson, I. Bentov, Y. Horesh, and M. Riabzev, “Scalable Zero Knowledge with No Trusted Setup,” in <em>Advances in Cryptology – CRYPTO 2019</em>, ser. Lecture Notes in Computer Science, vol. 11694, pp. 701–732, 2019, doi: 10.1007/978-3-030-26954-8_23.</p>
+<p class="ref">[6] A. Aly, T. Ashur, E. Ben-Sasson, S. Dhooghe, and A. Szepieniec, “Design of Symmetric-Key Primitives for Advanced Cryptographic Protocols,” <em>IACR Transactions on Symmetric Cryptology</em>, vol. 2020, no. 3, pp. 1–45, 2020, doi: 10.13154/tosc.v2020.i3.1-45.</p>
+<p class="ref">[7] Winterfell contributors, “Winterfell: A STARK Prover and Verifier for Arbitrary Computations, version 0.13.1,” Software, MIT license, Online: <a href="https://github.com/facebook/winterfell">https://github.com/facebook/winterfell</a>.</p>
+<p class="ref">[8] U. Haböck and Al Kindi, “A Note on Adding Zero-Knowledge to STARKs,” Cryptology ePrint Archive, Paper 2024/1037, 2024, Version of Feb. 20, 2025 (PDF title: “A note on adding zero-knowledge to STARK”). Online: <a href="https://eprint.iacr.org/2024/1037">https://eprint.iacr.org/2024/1037</a>.</p>
+<p class="ref">[9] H. Masip-Ardevol, M. Guzmán-Albiol, J. Baylina-Melé, and J. L. Muñoz-Tapia, “eSTARK: Extending STARKs with Arguments,” Cryptology ePrint Archive, Paper 2023/474, 2023, Online: <a href="https://eprint.iacr.org/2023/474">https://eprint.iacr.org/2023/474</a>.</p>
+<p class="ref">[10] H. Qi, Y. Cheng, M. Xu, D. Yu, H. Wang, and W. Lyu, “Split: A Hash-Based Memory Optimization Method for Zero-Knowledge Succinct Non-Interactive Argument of Knowledge (zk-SNARK),” <em>IEEE Transactions on Computers</em>, 2023, doi: 10.1109/TC.2023.3235975.</p>
+<p class="ref">[11] Z. Zhang, W. Li, X. Liu, X. Chen, and Q. Peng, “Ligerolight: Optimized IOP-Based Zero-Knowledge Argument for Blockchain Scalability,” <em>IEEE Transactions on Dependable and Secure Computing</em>, vol. 21, 2024, doi: 10.1109/TDSC.2023.3336717.</p>
+<p class="ref">[12] E. Ben-Sasson, L. Goldberg, S. Kopparty, and S. Saraf, “DEEP-FRI: Sampling Outside the Box Improves Soundness,” in <em>11th Innovations in Theoretical Computer Science Conference (ITCS 2020)</em>, ser. LIPIcs, vol. 151, pp. 5:1–5:32, 2020, doi: 10.4230/LIPIcs.ITCS.2020.5.</p>
+<p class="ref">[13] E. Ben-Sasson, I. Bentov, Y. Horesh, and M. Riabzev, “Fast Reed–Solomon Interactive Oracle Proofs of Proximity,” in <em>45th International Colloquium on Automata, Languages, and Programming (ICALP 2018)</em>, ser. LIPIcs, vol. 107, pp. 14:1–14:17, 2018, doi: 10.4230/LIPIcs.ICALP.2018.14.</p>
+<p class="ref">[14] E. Ben-Sasson, D. Carmon, Y. Ishai, S. Kopparty, and S. Saraf, “Proximity Gaps for Reed–Solomon Codes,” <em>Journal of the ACM</em>, vol. 70, no. 5, Art. no. 31, 2023, doi: 10.1145/3614423.</p>
+<p class="ref">[15] E. Ben-Sasson, A. Chiesa, and N. Spooner, “Interactive Oracle Proofs,” in <em>Theory of Cryptography – TCC 2016-B</em>, ser. Lecture Notes in Computer Science, vol. 9986, pp. 31–60, 2016, doi: 10.1007/978-3-662-53644-5_2.</p>
+<p class="ref">[16] A. Fiat and A. Shamir, “How to Prove Yourself: Practical Solutions to Identification and Signature Problems,” in <em>Advances in Cryptology – CRYPTO '86</em>, ser. Lecture Notes in Computer Science, vol. 263, pp. 186–194, 1987, doi: 10.1007/3-540-47721-7_12.</p>
+<p class="ref">[17] M. Bellare and P. Rogaway, “Random Oracles are Practical: A Paradigm for Designing Efficient Protocols,” in <em>Proc. 1st ACM Conference on Computer and Communications Security (CCS)</em>, pp. 62–73, 1993, doi: 10.1145/168588.168596.</p>
+<p class="ref">[18] A. Chiesa and E. Yogev, <em>Building Cryptographic Proofs from Hash Functions</em> 2024. Online: <a href="https://snargsbook.org">https://snargsbook.org</a>.</p>
+<p class="ref">[19] StarkWare Industries and E. Ben-Sasson, “ethSTARK Documentation,” Cryptology ePrint Archive, Paper 2021/582, 2021, Online: <a href="https://eprint.iacr.org/2021/582">https://eprint.iacr.org/2021/582</a>.</p>
+<p class="ref">[20] A. R. Block, A. Garreta, J. Katz, J. Thaler, P. R. Tiwari, and M. Zając, “Fiat–Shamir Security of FRI and Related SNARKs,” in <em>Advances in Cryptology – ASIACRYPT 2023</em>, ser. Lecture Notes in Computer Science, vol. 14439, pp. 3–40, 2023, doi: 10.1007/978-981-99-8724-5_1.</p>
+<p class="ref">[21] A. R. Block and P. R. Tiwari, “On the Concrete Security of Non-interactive FRI,” in <em>Security and Cryptography for Networks (SCN 2024)</em>, ser. Lecture Notes in Computer Science, 2024, doi: 10.1007/978-3-031-71070-4_13.</p>
+<p class="ref">[22] S. Goldwasser, S. Micali, and C. Rackoff, “The Knowledge Complexity of Interactive Proof Systems,” <em>SIAM Journal on Computing</em>, vol. 18, no. 1, pp. 186–208, 1989, doi: 10.1137/0218012.</p>
+<p class="ref">[23] E. Ben-Sasson, A. Chiesa, M. Riabzev, N. Spooner, M. Virza, and N. P. Ward, “Aurora: Transparent Succinct Arguments for R1CS,” in <em>Advances in Cryptology – EUROCRYPT 2019</em>, ser. Lecture Notes in Computer Science, vol. 11476, 2019.</p>
+<p class="ref">[24] U. Haböck, “A Summary on the FRI Low Degree Test,” Cryptology ePrint Archive, Paper 2022/1216, 2022, Online: <a href="https://eprint.iacr.org/2022/1216">https://eprint.iacr.org/2022/1216</a>.</p>
+<p class="ref">[25] A. Gabizon, Z. J. Williamson, and O. Ciobotaru, “PLONK: Permutations over Lagrange-Bases for Oecumenical Noninteractive Arguments of Knowledge,” Cryptology ePrint Archive, Paper 2019/953, 2019, Online: <a href="https://eprint.iacr.org/2019/953">https://eprint.iacr.org/2019/953</a>.</p>
+<p class="ref">[26] S. Atapoor, C. Delpech de Saint Guilhem, and Al Kindi, “STARK-Based Signatures from the RPO Permutation,” Cryptology ePrint Archive, Paper 2024/1553; published version DOI 10.62056/absgbn-3y, 2024, Online: <a href="https://eprint.iacr.org/2024/1553">https://eprint.iacr.org/2024/1553</a>.</p>
+<p class="ref">[27] J. Camenisch and A. Lysyanskaya, “A Signature Scheme with Efficient Protocols,” in <em>Security in Communication Networks (SCN 2002)</em>, ser. Lecture Notes in Computer Science, vol. 2576, pp. 268–289, 2003, doi: 10.1007/3-540-36413-7_20.</p>
+<p class="ref">[28] A. Sonnino, M. Al-Bassam, S. Bano, S. Meiklejohn, and G. Danezis, “Coconut: Threshold Issuance Selective Disclosure Credentials with Applications to Distributed Ledgers,” in <em>Network and Distributed System Security Symposium (NDSS)</em>, 2019, doi: 10.14722/ndss.2019.23272.</p>
+<p class="ref">[29] W3C, “Verifiable Credentials Data Model v2.0,” W3C Recommendation, 2025, Online: <a href="https://www.w3.org/TR/vc-data-model-2.0/">https://www.w3.org/TR/vc-data-model-2.0/</a>.</p>
+<p class="ref">[30] A. Rustemi, F. Dalipi, V. Atanasovski, and A. Risteski, “A Systematic Literature Review on Blockchain-Based Systems for Academic Certificate Verification,” <em>IEEE Access</em>, vol. 11, pp. 64679–64696, 2023.</p>
+<p class="ref">[31] B. Gu and F. Nawab, “zk-Oracle: Trusted Off-Chain Compute and Storage for Decentralized Applications,” <em>Distributed and Parallel Databases</em>, vol. 42, no. 4, pp. 525–548, 2024, doi: 10.1007/s10619-024-07444-6.</p>
+<p class="ref">[32] O. Kuznetsov, A. Rusnak, A. Yezhov, D. Kanonik, K. Kuznetsova, and S. Karashchuk, “Enhanced Security and Efficiency in Blockchain With Aggregated Zero-Knowledge Proof Mechanisms,” <em>IEEE Access</em>, vol. 12, pp. 49228–49248, 2024, doi: 10.1109/ACCESS.2024.3384705.</p>
+<p class="ref">[33] L. Grassi, D. Khovratovich, C. Rechberger, A. Roy, and M. Schofnegger, “Poseidon: A New Hash Function for Zero-Knowledge Proof Systems,” in <em>30th USENIX Security Symposium</em>, pp. 519–535, 2021.</p>
+<p class="ref">[34] A. Szepieniec, T. Ashur, and S. Dhooghe, “Rescue-Prime: A Standard Specification (SoK),” Cryptology ePrint Archive, Paper 2020/1143, 2020, Online: <a href="https://eprint.iacr.org/2020/1143">https://eprint.iacr.org/2020/1143</a>.</p>
+<p class="ref">[35] J. O'Connor, J.-P. Aumasson, S. Neves, and Z. Wilcox-O'Hearn, “BLAKE3: One Function, Fast Everywhere,” Specification, 2020, Online: <a href="https://github.com/BLAKE3-team/BLAKE3-specs">https://github.com/BLAKE3-team/BLAKE3-specs</a>.</p>
+<p class="ref">[36] B. Efron, “Bootstrap Methods: Another Look at the Jackknife,” <em>The Annals of Statistics</em>, vol. 7, no. 1, pp. 1–26, 1979, doi: 10.1214/aos/1176344552.</p>
+
+
+</body></html>

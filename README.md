@@ -128,6 +128,24 @@ Earlier runs are never overwritten. The original implementation is rebuilt from
 `evaluation/reference/` so that it is measured under identical definitions. Use `--quick` for a
 one-minute check of the pipeline. See `docs/benchmarking.md`.
 
+## Frontend
+
+`frontend/` is a local React demonstration with four pages: dashboard, credential batch, zero-knowledge
+proof, and benchmark results. A small Node adapter (`frontend/server/index.cjs`) runs the existing
+`issuer` and `prover-verifier` binaries with fixed arguments (`zk` mode, depth 7), reads the root from the
+local registry with ethers and `ethereum/scripts/rootCodec.js`, deploys and publishes through the existing
+Hardhat scripts, and reads benchmark numbers from
+`evaluation/results/*/summary.json` without re-running anything. Run it inside WSL or Linux:
+
+```bash
+cargo build --release -p prover-verifier -p issuer
+cd frontend && bash setup.sh && npm run build && npm start   # http://127.0.0.1:8787
+```
+
+For the Ethereum features, start `npx hardhat node` in `ethereum/` first. Deploying and publishing
+happen only when you click and confirm them. Without a chain, verification falls back to the issuer's
+`root.json` and says so. For development, run `npm run adapter` and `npm run dev` (port 5173).
+
 ## Layout
 
 ```
@@ -137,4 +155,5 @@ prover-verifier/  AIR, provers (default and compact storage), verifier, CLI
 ethereum/         CredentialRegistry contract, deploy/publish/fetch scripts, contract tests
 evaluation/       benchmark harness, end-to-end script, fixtures, reference original, results
 docs/             methodology, security notes, benchmarking method, results
+frontend/         React demonstration and its local adapter (no cryptography of its own)
 ```

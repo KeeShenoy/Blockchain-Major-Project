@@ -1,0 +1,68 @@
+[
+ {
+  "n": 1,
+  "title": "Prove you hold a credential, without showing which one",
+  "notes": "Hello everyone. Imagine applying for a job and having to prove you hold a degree from a particular university, without handing over the certificate, your roll number, or anything that identifies you beyond being a graduate. That is what our project does. It is a zero-knowledge proof system for credentials anchored on Ethereum, built so that it needs no trusted setup.",
+  "minutes": 0.6
+ },
+ {
+  "n": 2,
+  "title": "Today, proving a credential means revealing it",
+  "notes": "Here is how credential checking on a blockchain usually works. A college puts all its certificates into a Merkle tree, a structure of hashes, and publishes only the top hash, the root, on Ethereum. To prove your certificate is real, you show it together with the hashes along its path to the root, the amber boxes here. The verifier recomputes the root. That proves authenticity, but it also tells the verifier exactly which certificate is yours, and lets different verifiers link you. We want to prove membership and reveal nothing else.",
+  "minutes": 0.9
+ },
+ {
+  "n": 3,
+  "title": "Our idea: Ethereum keeps the root; a zero-knowledge proof does the rest",
+  "notes": "Our design keeps Ethereum's job small. The issuer publishes only the 32-byte root to a tiny smart contract we wrote, the CredentialRegistry. Each holder keeps their credential and path private. When asked, the holder produces a zero-knowledge proof that says: I know some credential in this tree. The verifier reads the root from Ethereum and checks the proof on their own computer. No gas is spent on verification, and the chain is simply the trusted source of the root.",
+  "minutes": 0.8
+ },
+ {
+  "n": 4,
+  "title": "Why STARKs: no trusted setup, just hashing",
+  "notes": "There are two big families of zero-knowledge proofs. SNARKs give tiny proofs but need a trusted setup ceremony; if anyone keeps the secret, they can forge proofs. STARKs need no setup at all: they rely only on hash functions and public randomness, which is called transparent, and they are believed to resist quantum computers. The trade-off is bigger proofs, about 19 kilobytes for us. We built on Winterfell, an open-source Rust STARK library, and used the Rescue hash, which is designed to be cheap inside proofs.",
+  "minutes": 0.8
+ },
+ {
+  "n": 5,
+  "title": "We found a leak: plain STARK proofs reveal who you are",
+  "notes": "This is the surprising part. A plain STARK proof opens a few rows of an internal table computed from your credential. If the verifier already knows the whole batch, for example the college itself, it can compute that table for all 128 candidates and see which one matches. Exactly one does, so the holder is identified. We wrote this attack as an automated test, and it works on the plain modes. That is why adding real zero knowledge became the heart of our project.",
+  "minutes": 0.9
+ },
+ {
+  "n": 6,
+  "title": "The fix: add randomness that cancels exactly where it is checked",
+  "notes": "Our fix follows a recent recipe by Haboeck and Al Kindi. The idea is to add randomness that disappears exactly where the rules are checked. Every column of the table gets a random term that is zero on the real rows, so the proof still verifies, but everything the verifier sees looks random. The pieces of the quotient get masks that cancel when added back. A random mask is added before everything is combined. And we added one extra random column to cover a value the verifier never sees; that keeps the proof small for short trees. We proved the honest-verifier version of zero knowledge and wrote a simulator that makes valid-looking proofs with no secret at all.",
+  "minutes": 1
+ },
+ {
+  "n": 7,
+  "title": "Live demo: issue, anchor, prove, verify",
+  "notes": "Now the demo, which you can try at our stand. Step one, the issuer creates a batch of 128 credentials and computes the root. Step two, we deploy our contract on a local Ethereum chain and publish the root. Step three, we pick a credential and generate a zero-knowledge proof: about 19 kilobytes, in a few milliseconds. Step four, the verifier reads the root from the contract and accepts the proof, without learning which credential it was. Everything runs on this laptop with the real prover.",
+  "minutes": 1
+ },
+ {
+  "n": 8,
+  "title": "Results: a private proof in 2.6 ms, verified in 0.16 ms",
+  "notes": "Here are the numbers for 128 credentials, measured carefully with 15 paired runs and confidence intervals. A zero-knowledge proof takes about 2.6 milliseconds to make, 0.16 milliseconds to check, and is about 19 kilobytes. Compared with our fastest non-private version, privacy costs 16 percent more proving time and 48 percent bigger proofs. The chart shows that as the tree grows, this overhead shrinks, to under 2 percent proving time at depth 63, because the extra randomness has a nearly fixed size.",
+  "minutes": 1
+ },
+ {
+  "n": 9,
+  "title": "And faster than where we started",
+  "notes": "Before adding privacy, we made the prover leaner, keeping only changes that measurably helped. Faster arithmetic for the Rescue hash cut proving time by 14 percent. Storing fewer Merkle tree levels cut memory by 36 percent, with byte-identical proofs. Skipping an unnecessary folding step made proofs 18 percent smaller and verification 42 percent faster. The result: even with full zero knowledge, our prover is as fast end to end as the original non-private code, and verifies 25 percent faster. Along the way we also found and fixed seven security flaws in the original verifier, including one that accepted forged proofs with weakened settings.",
+  "minutes": 0.9
+ },
+ {
+  "n": 10,
+  "title": "What it is, and what it is not (yet)",
+  "notes": "We want to be honest about the limits. This is a research prototype: about 84 bits of conjectured security, not production-grade. The non-interactive version of zero knowledge is argued but not fully proved. It runs on a local Ethereum chain, and the contract stores the root but does not verify proofs. There is no holder key and no way to revoke one credential inside a batch. Next we would like salted leaves, succinct proofs for huge trees, higher security, and running in the browser.",
+  "minutes": 0.8
+ },
+ {
+  "n": 11,
+  "title": "Thank you! Try the live demo",
+  "notes": "Thank you for listening. Come and try the demo: issue a batch, publish the root, and generate a proof that convinces the verifier without telling it who you are. We are happy to answer questions.",
+  "minutes": 0.4
+ }
+]

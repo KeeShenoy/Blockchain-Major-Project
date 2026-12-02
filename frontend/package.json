@@ -1,0 +1,27 @@
+{
+  "name": "credential-zkp-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Demonstration dashboard for the credential ZK-STARK project. Runs the existing Rust binaries through a local adapter.",
+  "type": "module",
+  "scripts": {
+    "setup": "bash setup.sh",
+    "adapter": "node server/index.cjs",
+    "dev": "vite",
+    "build": "vite build",
+    "start": "node server/index.cjs"
+  },
+  "dependencies": {
+    "lucide-react": "0.468.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "recharts": "2.15.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "4.3.4",
+    "autoprefixer": "10.4.20",
+    "postcss": "8.4.49",
+    "tailwindcss": "3.4.17",
+    "vite": "5.4.21"
+  }
+}
