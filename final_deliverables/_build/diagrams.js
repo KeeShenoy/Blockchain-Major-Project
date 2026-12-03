@@ -161,6 +161,26 @@ diagrams.demo_architecture = svg(1100, 620, [
   diagrams.leakage = svg(1110, 255, parts.join(""));
 }
 
+
+// 6. Implementation architecture (crates and components)
+{
+  const parts = [];
+  parts.push(text(560, 30, "Implementation architecture", { size: 17, bold: true }));
+  parts.push(box(30, 60, 300, 120, "issuer (Rust)", ["batch generation, Rescue tree,", "root.json, witness_i.json"], "green"));
+  parts.push(box(410, 60, 300, 120, "prover-verifier (Rust)", ["AIR, trace, 5 non-ZK modes,", "compact storage, hardened verifier,", "zk/ module, CLI"], "violet"));
+  parts.push(box(790, 60, 300, 120, "ethereum (Solidity, JS)", ["CredentialRegistry, root codec,", "deploy / publish / fetch, tests"], "amber"));
+  parts.push(box(220, 250, 300, 110, "merkle-core (Rust)", ["Rescue-XLIX, path recomputation,", "witness and root formats, validation"], "blue"));
+  parts.push(box(600, 250, 300, 110, "Winterfell 0.13.1", ["public crates: field, FFT, Merkle,", "random coin, Air, Prover, TraceLde"], "grey"));
+  parts.push(arrow(180, 180, 300, 250, "uses", { lx: 210, ly: 220, anchor: "end" }));
+  parts.push(arrow(520, 180, 440, 250, "uses", { lx: 470, ly: 215, anchor: "end" }));
+  parts.push(arrow(600, 180, 700, 250, "extension points", { lx: 668, ly: 210, anchor: "start" }));
+  parts.push(arrow(520, 305, 600, 305, ""));
+  parts.push(box(30, 420, 500, 130, "Demonstrator", ["React web app + local Node adapter (127.0.0.1);", "runs the issuer and prover-verifier binaries", "and the Hardhat scripts"], "blue"));
+  parts.push(box(590, 420, 500, 130, "Evaluation harness (Python, Bash)", ["paired benchmarks, statistics, charts;", "runs the same binaries and scripts in the", "end-to-end protocol test on a local chain"], "green"));
+  parts.push(text(560, 580, "Arrows: code dependencies. The demonstrator and the harness run the built binaries and scripts.", { size: 13.5, italic: true, color: MUTED }));
+  diagrams.crate_architecture = svg(1120, 600, parts.join(""));
+}
+
 (async () => {
   for (const [name, s] of Object.entries(diagrams)) {
     fs.writeFileSync(path.join(OUT, name + ".svg"), s);

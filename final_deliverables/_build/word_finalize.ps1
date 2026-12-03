@@ -3,7 +3,7 @@
 param([string]$Docx, [string]$Pdf = "")
 $Docx = (Resolve-Path $Docx).Path
 if (-not $Pdf) { $Pdf = [System.IO.Path]::ChangeExtension($Docx, ".pdf") }
-$Pdf = [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $Pdf))
+if (-not [System.IO.Path]::IsPathRooted($Pdf)) { $Pdf = [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $Pdf)) }
 New-Item -ItemType Directory -Force (Split-Path $Pdf) | Out-Null
 $word = New-Object -ComObject Word.Application
 $word.Visible = $false

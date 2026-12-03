@@ -18,6 +18,7 @@ comparison). Nothing was re-measured or changed for these documents.
 | `4_Laptop_Demo/` | `Major_Project_Demo_Package.zip` | Complete project + ready-to-run Linux binaries + scripts (3.8 MB) |
 | | `README_FIRST.txt` | Short instructions (also inside the ZIP) |
 | | `Laptop_Setup_and_Execution_Guide.docx` / `.pdf` | Full setup and execution guide (17 pages) |
+| `5_Thesis/` | `Major_Project_Final_Thesis.docx` / `.pdf` | Thesis-style report (140 pages, 13 chapters, 6 appendices, 41 references); Markdown source and build script in the same folder |
 | `assets/` | screenshots, diagrams, charts, logo | Images used by the documents and decks |
 | `_build/` | `*.js`, `*.ps1` | Generators for every document and deck (see below) |
 
